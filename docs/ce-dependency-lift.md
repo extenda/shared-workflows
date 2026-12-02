@@ -19,6 +19,12 @@ The pull request is created with the org token (Secret Manager key `github-token
 GitHub doesn't start `push` or `pull_request` workflows for events caused by `GITHUB_TOKEN`, so with
 the org token the repository's CI and required checks run on the lift pull request.
 
+When an open pull request with the label also has the `locked` label, set by the
+[release train](ce-release-train.md), automatic lifts are skipped with a notice, and a line in
+`slack-channel` if it is set. A skipped lift is not caught up; the next lift comes with the next release.
+A manual run (`workflow_dispatch`) still lifts: it closes the locked pull request, or updates it for the
+same version, and carries the lock over to the new head, so the train merges the version that was chosen.
+
 ## Usage
 
 ```yaml

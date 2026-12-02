@@ -1,0 +1,182 @@
+name: Checkout Engine release train
+on:
+  workflow_call:
+    inputs:
+      lock-at:
+        description: When to lock the lift pull request, as Day HH:00 in the time zone, e.g. Fri 07:00.
+        required: true
+        type: string
+      merge-at:
+        description: When to merge the locked pull request, as Day HH:00 in the time zone, e.g. Tue 05:00.
+        required: true
+        type: string
+      slack-channel:
+        description: The Slack channel to post the result to.
+        required: true
+        type: string
+      timezone:
+        description: The time zone of lock-at and merge-at.
+        required: false
+        default: Europe/Stockholm
+        type: string
+      action:
+        description: Run lock or merge now, without the clock. Empty on scheduled runs.
+        required: false
+        default: ""
+        type: string
+      dry-run:
+        description: Decide and post, but change nothing.
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      SECRET_AUTH:
+        required: true
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: ce-release-train-${{ github.repository }}
+      cancel-in-progress: false
+    env:
+      REPO: ${{ github.repository }}
+      DRY_RUN: ${{ inputs.dry-run }}
+      MERGE_AT: ${{ inputs.merge-at }}
+      CHECKS: >-
+        [.statusCheckRollup[] | {name: (.name // .context), state: (if .__typename == "CheckRun"
+        then (if .status == "COMPLETED" then .conclusion else "PENDING" end) else .state end)}]
+      FAILED: '[.[] | select(.state | IN("SUCCESS", "SKIPPED", "NEUTRAL", "PENDING", "EXPECTED") | not) | .name] | join(", ")'
+      PENDING: '[.[] | select(.state | IN("PENDING", "EXPECTED")) | .name] | join(", ")'
+    steps:
+      - name: Gate
+        id: gate
+        env:
+          LOCK_AT: ${{ inputs.lock-at }}
+          TIMEZONE: ${{ inputs.timezone }}
+          ACTION: ${{ inputs.action }}
+        run: |
+          pattern='^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) ([01][0-9]|2[0-3]):00$'
+          for at in "$LOCK_AT" "$MERGE_AT"; do
+            if [[ ! "$at" =~ $pattern ]]; then
+              echo "::error::'$at' is not in the form Day HH:00, e.g. Fri 07:00"
+              exit 1
+            fi
+          done
+          now="$(TZ="$TIMEZONE" LC_ALL=C date '+%a %H:00')"
+          case "$ACTION" in
+            lock | merge) action="$ACTION" ;;
+            "")
+              if [ "$now" = "$LOCK_AT" ]; then
+                action=lock
+              elif [ "$now" = "$MERGE_AT" ]; then
+                action=merge
+              else
+                action=''
+              fi
+              ;;
+            *)
+              echo "::error::Unknown action '$ACTION', use lock or merge"
+              exit 1
+              ;;
+          esac
+          echo "It is ${now} in ${TIMEZONE}, action: ${action:-none}"
+          echo "action=${action}" >> "$GITHUB_OUTPUT"
+
+      - uses: extenda/actions/gcp-secret-manager@v0
+        if: steps.gate.outputs.action != ''
+        with:
+          service-account-key: ${{ secrets.SECRET_AUTH }}
+          secrets: |
+            ORG_TOKEN: github-token
+
+      - name: Lock
+        id: lock
+        if: steps.gate.outputs.action == 'lock'
+        env:
+          GH_TOKEN: ${{ env.ORG_TOKEN }}
+        run: |
+          change() { if [ "$DRY_RUN" = true ]; then echo "Dry run, skipped: $*"; else "$@"; fi; }
+          number="$(gh pr list --repo "$REPO" --label std-lift --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$number" ]; then
+            echo "text=CE release train: no open lift pull request, nothing to lock." >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          pr="$(gh pr view "$number" --repo "$REPO" --json statusCheckRollup,headRefOid,title,url)"
+          version="$(jq -r '.title | split(" ") | last' <<< "$pr")"
+          sha="$(jq -r .headRefOid <<< "$pr")"
+          url="$(jq -r .url <<< "$pr")"
+          failed="$(jq "$CHECKS" <<< "$pr" | jq -r "$FAILED")"
+          if [ -n "$failed" ]; then
+            echo "text=🔴 CE ${version} not locked, checks failed: ${failed}: ${url}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          change gh label create locked --repo "$REPO" --force --description "Locked by the Checkout Engine release train"
+          change gh pr edit "$number" --repo "$REPO" --add-label locked
+          change gh pr comment "$number" --repo "$REPO" --body "Release train: locked at ${sha}"
+          echo "text=CE ${version} locked for the sandbox merge on ${MERGE_AT}: ${url}" >> "$GITHUB_OUTPUT"
+
+      - name: Merge
+        id: merge
+        if: steps.gate.outputs.action == 'merge'
+        env:
+          GH_TOKEN: ${{ env.ORG_TOKEN }}
+        run: |
+          change() { if [ "$DRY_RUN" = true ]; then echo "Dry run, skipped: $*"; else "$@"; fi; }
+          number="$(gh pr list --repo "$REPO" --label std-lift --label locked --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$number" ]; then
+            echo "text=CE release train: nothing locked, nothing merged." >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          for _ in $(seq 1 6); do
+            pr="$(gh pr view "$number" --repo "$REPO" --json statusCheckRollup,mergeable,headRefOid,title,url,comments)"
+            [ "$(jq -r .mergeable <<< "$pr")" != UNKNOWN ] && break
+            sleep 10
+          done
+          version="$(jq -r '.title | split(" ") | last' <<< "$pr")"
+          url="$(jq -r .url <<< "$pr")"
+          bot="$(gh api user --jq .login)"
+          locked="$(jq -r --arg bot "$bot" '[.comments[] | select(.author.login == $bot) | .body
+            | capture("^Release train: locked at (?<sha>[0-9a-f]{40})").sha] | last // ""' <<< "$pr")"
+          checks="$(jq -c "$CHECKS" <<< "$pr")"
+          failed="$(jq -r "$FAILED" <<< "$checks")"
+          pending="$(jq -r "$PENDING" <<< "$checks")"
+          mergeable="$(jq -r .mergeable <<< "$pr")"
+          if [ "$(jq -r .headRefOid <<< "$pr")" != "$locked" ]; then
+            reason="changed after the lock"
+          elif [ "$(jq length <<< "$checks")" = 0 ]; then
+            reason="no checks on the locked commit"
+          elif [ -n "$failed" ]; then
+            reason="checks failed: ${failed}"
+          elif [ -n "$pending" ]; then
+            reason="checks still running: ${pending}"
+          elif [ "$mergeable" != MERGEABLE ]; then
+            reason="not mergeable (${mergeable})"
+          fi
+          if [ -n "${reason:-}" ]; then
+            change gh pr edit "$number" --repo "$REPO" --remove-label locked
+            echo "text=🔴 CE ${version} not merged and unlocked, ${reason}: ${url}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          subject="$(jq -r .title <<< "$pr") [sandbox only] (#${number})"
+          change gh pr merge "$number" --repo "$REPO" --squash --match-head-commit "$locked" --subject "$subject"
+          echo "text=🟢 CE ${version} merged as \"${subject}\", deploying to staging and sandbox: ${url}" >> "$GITHUB_OUTPUT"
+
+      - name: Notify Slack
+        if: steps.lock.outputs.text != '' || steps.merge.outputs.text != ''
+        uses: extenda/actions/slack-notify@v0
+        with:
+          text: ${{ inputs.dry-run && '[dry run] ' || '' }}${{ steps.lock.outputs.text || steps.merge.outputs.text }}
+          service-account-key: ${{ secrets.SECRET_AUTH }}
+          channel: ${{ inputs.slack-channel }}
+
+      - name: Notify Slack on failure
+        if: failure()
+        uses: extenda/actions/slack-notify@v0
+        with:
+          text: "🔴 CE release train failed: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          service-account-key: ${{ secrets.SECRET_AUTH }}
+          channel: ${{ inputs.slack-channel }}
