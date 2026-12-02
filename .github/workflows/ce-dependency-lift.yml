@@ -182,7 +182,6 @@ jobs:
           GH_TOKEN: ${{ env.ORG_TOKEN }}
           REPO: ${{ github.repository }}
           NEW_PR: ${{ steps.cpr.outputs.pull-request-number }}
-          NEW_SHA: ${{ steps.cpr.outputs.pull-request-head-sha }}
           LOCKED_PR: ${{ needs.lock.outputs.locked }}
         run: |
           gh pr list --repo "$REPO" --label "$LABEL" --state open --json number --jq '.[].number' |
@@ -193,7 +192,6 @@ jobs:
             done
           if [ -n "$LOCKED_PR" ]; then
             gh api "repos/${REPO}/issues/${NEW_PR}/labels" -f "labels[]=locked" --silent
-            gh pr comment "$NEW_PR" --repo "$REPO" --body "Release train: locked at ${NEW_SHA}, carried over from #${LOCKED_PR} by a manual lift to ${VERSION}"
           fi
 
       - name: Notify Slack

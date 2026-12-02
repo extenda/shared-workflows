@@ -22,7 +22,7 @@ the org token the repository's CI and required checks run on the lift pull reque
 When an open pull request with the label also has the `locked` label, set by the
 [release train](ce-release-train.md), automatic lifts are skipped with a notice. A skipped lift is not caught up; the next lift comes with the next release.
 A manual run (`workflow_dispatch`) still lifts: it closes the locked pull request, or updates it for the
-same version, and carries the lock over to the new head, so the train merges the version that was chosen.
+same version, and moves the `locked` label to the new pull request, so the train merges the version that was chosen.
 
 ## Usage
 
