@@ -6,18 +6,19 @@ lift pull request from [`ce-dependency-lift.yml`](ce-dependency-lift.md) to the 
 - **Lock** (default Friday 07:00): the open `std-lift` pull request gets the `locked` label and a comment
   `Release train: locked at <sha>`. A pull request with a failed check is not locked.
 - **Merge** (default Tuesday 05:00): the locked pull request is squash merged with `[sandbox only]` in the
-  subject, e.g. `chore: Update CE to version 53.4.2 [sandbox only] (#1133)`. It merges only when the head
+  subject, e.g. `chore: Update CE to version 53.4.3 [sandbox only] (#1135)`. It merges only when the head
   is still the locked commit, every check on it passed or was skipped, none is running, and there is no
   conflict. Otherwise the lock is removed and nothing is merged that week.
 
-Each run writes its result as one line in the run summary, also when there is nothing to lock or merge.
+Each lock or merge run writes its result as one line in the run summary, also when there is nothing to lock
+or merge. A refused lock or merge is a green run with a 🔴 line in the summary; nobody is notified.
 
 The merge uses the org token (Secret Manager key `github-token`), so the push to the base branch starts
 the repository's commit, release and deploy workflows. The deploy workflow must skip production when the
 commit message contains `[sandbox only]`; don't use the train in a repository that doesn't.
 
-While a pull request is locked, `ce-dependency-lift` skips automatic lifts and posts that the version is
-held. A manual lift (Run workflow) still runs: it replaces the locked pull request and moves the lock to
+While a pull request is locked, `ce-dependency-lift` skips automatic lifts with a notice that the
+version is held. A manual lift (Run workflow) still runs: it replaces the locked pull request and moves the lock to
 the new one. A lift skipped during a lock is not caught up; the repository stays on the merged version
 until the next Checkout Engine release.
 
@@ -57,6 +58,9 @@ jobs:
 ```
 
 ## Schedule
+
+The default times are part of `v0`: callers' crons depend on them, so changing them needs a new major
+version.
 
 GitHub cron runs in UTC, so schedule both UTC hours that can be the local hour. The workflow checks the
 local time and acts only in the run that matches `lock-at` or `merge-at`; the other run ends without
