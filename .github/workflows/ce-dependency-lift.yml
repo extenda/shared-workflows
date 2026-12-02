@@ -60,7 +60,37 @@ on:
         value: ${{ jobs.lift.outputs.pull-request-url }}
 
 jobs:
+  lock:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      locked: ${{ steps.lock.outputs.locked }}
+    steps:
+      - uses: extenda/actions/gcp-secret-manager@v0
+        with:
+          service-account-key: ${{ secrets.SECRET_AUTH }}
+          secrets: |
+            ORG_TOKEN: github-token
+
+      - name: Find a locked lift pull request
+        id: lock
+        env:
+          GH_TOKEN: ${{ env.ORG_TOKEN }}
+          REPO: ${{ github.repository }}
+          LABEL: ${{ inputs.label }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          locked="$(gh pr list --repo "$REPO" --label "$LABEL" --label locked --state open --json number --jq '.[0].number // empty')"
+          echo "locked=${locked}" >> "$GITHUB_OUTPUT"
+          if [ -n "$locked" ] && [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+            echo "::notice::The release train locked #${locked}, skipping the lift to ${VERSION}"
+          fi
+
   lift:
+    needs: lock
+    if: needs.lock.outputs.locked == '' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     # Writes to the repository use the org token, so the workflow token only needs to read.
     permissions:
@@ -152,6 +182,7 @@ jobs:
           GH_TOKEN: ${{ env.ORG_TOKEN }}
           REPO: ${{ github.repository }}
           NEW_PR: ${{ steps.cpr.outputs.pull-request-number }}
+          LOCKED_PR: ${{ needs.lock.outputs.locked }}
         run: |
           gh pr list --repo "$REPO" --label "$LABEL" --state open --json number --jq '.[].number' |
             while read -r pr; do
@@ -159,6 +190,9 @@ jobs:
                 gh pr close "$pr" --repo "$REPO" --delete-branch --comment "Superseded by #${NEW_PR}."
               fi
             done
+          if [ -n "$LOCKED_PR" ]; then
+            gh api "repos/${REPO}/issues/${NEW_PR}/labels" -f "labels[]=locked" --silent
+          fi
 
       - name: Notify Slack
         if: inputs.slack-channel != '' && steps.cpr.outputs.pull-request-url != ''

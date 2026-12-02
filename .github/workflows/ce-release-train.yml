@@ -1,0 +1,106 @@
+name: Checkout Engine release train
+on:
+  workflow_call:
+    inputs:
+      lock-day:
+        description: The day (UTC) to lock the lift pull request, Mon to Sun.
+        required: false
+        default: Fri
+        type: string
+      merge-day:
+        description: The day (UTC) to merge the locked pull request, Mon to Sun.
+        required: false
+        default: Tue
+        type: string
+      action:
+        description: Run lock or merge now, whatever the day. Empty on scheduled runs.
+        required: false
+        default: ""
+        type: string
+      dry-run:
+        description: Decide and report, but change nothing.
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      SECRET_AUTH:
+        required: true
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: ce-release-train-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - name: Gate
+        id: gate
+        env:
+          LOCK_DAY: ${{ inputs.lock-day }}
+          MERGE_DAY: ${{ inputs.merge-day }}
+          ACTION: ${{ inputs.action }}
+        run: |
+          case "${ACTION:-$(LC_ALL=C date -u +%a)}" in
+            lock | "$LOCK_DAY") action=lock ;;
+            merge | "$MERGE_DAY") action=merge ;;
+            *) action='' ;;
+          esac
+          echo "action: ${action:-none}"
+          echo "action=${action}" >> "$GITHUB_OUTPUT"
+
+      - uses: extenda/actions/gcp-secret-manager@v0
+        if: steps.gate.outputs.action != ''
+        with:
+          service-account-key: ${{ secrets.SECRET_AUTH }}
+          secrets: |
+            ORG_TOKEN: github-token
+
+      - name: Train
+        if: steps.gate.outputs.action != ''
+        env:
+          GH_TOKEN: ${{ env.ORG_TOKEN }}
+          REPO: ${{ github.repository }}
+          ACTION: ${{ steps.gate.outputs.action }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          PREFIX: ${{ inputs.dry-run && '[dry run] ' || '' }}
+          MERGE_DAY: ${{ inputs.merge-day }}
+        run: |
+          change() { if [ "$DRY_RUN" = true ]; then echo "Dry run, skipped: $*"; else "$@"; fi; }
+          report() { echo "${PREFIX}$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          refuse() { report "🔴 $1"; exit 1; }
+
+          labels=(--label std-lift)
+          [ "$ACTION" = merge ] && labels+=(--label locked)
+          number="$(gh pr list --repo "$REPO" "${labels[@]}" --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$number" ]; then
+            report "CE release train: no lift pull request to ${ACTION}."
+            exit 0
+          fi
+          pr="$(gh pr view "$number" --repo "$REPO" --json headRefOid,title,url)"
+          title="$(jq -r .title <<< "$pr")"
+          version="${title##* }"
+          url="$(jq -r .url <<< "$pr")"
+
+          if [ "$ACTION" = merge ]; then
+            change gh api -X DELETE "repos/${REPO}/issues/${number}/labels/locked" --silent
+          fi
+          checks="$(gh pr checks "$number" --repo "$REPO" --json name,bucket)" || refuse "CE ${version} ${ACTION} refused, no checks: ${url}"
+          failed="$(jq -r '[.[] | select(.bucket | IN("fail", "cancel")) | .name] | join(", ")' <<< "$checks")"
+          pending="$(jq -r '[.[] | select(.bucket == "pending") | .name] | join(", ")' <<< "$checks")"
+          [ -z "$failed" ] || refuse "CE ${version} ${ACTION} refused, checks failed: ${failed}: ${url}"
+
+          if [ "$ACTION" = lock ]; then
+            change gh label create locked --repo "$REPO" --force --description "Locked by the Checkout Engine release train"
+            change gh api "repos/${REPO}/issues/${number}/labels" -f "labels[]=locked" --silent
+            report "CE ${version} locked for the sandbox merge on ${MERGE_DAY}: ${url}"
+            exit 0
+          fi
+
+          [ -z "$pending" ] || refuse "CE ${version} merge refused, checks still running: ${pending}: ${url}"
+          subject="${title} [sandbox only] (#${number})"
+          change gh pr merge "$number" --repo "$REPO" --squash --match-head-commit "$(jq -r .headRefOid <<< "$pr")" --subject "$subject" ||
+            refuse "CE ${version} merge refused by GitHub, conflict?: ${url}"
+          report "🟢 CE ${version} merged as \"${subject}\", deploying to staging and sandbox: ${url}"
