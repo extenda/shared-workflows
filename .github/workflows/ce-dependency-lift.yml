@@ -201,7 +201,7 @@ jobs:
               fi
             done
           if [ -n "$LOCKED_PR" ]; then
-            gh pr edit "$NEW_PR" --repo "$REPO" --add-label locked
+            gh api "repos/${REPO}/issues/${NEW_PR}/labels" -f "labels[]=locked" --silent
             gh pr comment "$NEW_PR" --repo "$REPO" --body "Release train: locked at ${NEW_SHA}, carried over from #${LOCKED_PR} by a manual lift to ${VERSION}"
           fi
 

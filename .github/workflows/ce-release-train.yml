@@ -115,7 +115,7 @@ jobs:
             exit 0
           fi
           change gh label create locked --repo "$REPO" --force --description "Locked by the Checkout Engine release train"
-          change gh pr edit "$number" --repo "$REPO" --add-label locked
+          change gh api "repos/${REPO}/issues/${number}/labels" -f "labels[]=locked" --silent
           change gh pr comment "$number" --repo "$REPO" --body "Release train: locked at ${sha}"
           echo "text=CE ${version} locked for the sandbox merge on ${MERGE_AT}: ${url}" >> "$GITHUB_OUTPUT"
 
@@ -157,7 +157,7 @@ jobs:
             reason="not mergeable (${mergeable})"
           fi
           if [ -n "${reason:-}" ]; then
-            change gh pr edit "$number" --repo "$REPO" --remove-label locked
+            change gh api -X DELETE "repos/${REPO}/issues/${number}/labels/locked" --silent
             echo "text=🔴 CE ${version} not merged and unlocked, ${reason}: ${url}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
