@@ -3,16 +3,14 @@ on:
   workflow_call:
     inputs:
       lock-at:
-        description: When to lock the lift pull request, as Day HH:00 in the time zone, e.g. Fri 07:00.
-        required: true
+        description: When to lock the lift pull request, as Day HH:00 in the time zone.
+        required: false
+        default: Fri 07:00
         type: string
       merge-at:
-        description: When to merge the locked pull request, as Day HH:00 in the time zone, e.g. Tue 05:00.
-        required: true
-        type: string
-      slack-channel:
-        description: The Slack channel to post the result to.
-        required: true
+        description: When to merge the locked pull request, as Day HH:00 in the time zone.
+        required: false
+        default: Tue 05:00
         type: string
       timezone:
         description: The time zone of lock-at and merge-at.
@@ -25,7 +23,7 @@ on:
         default: ""
         type: string
       dry-run:
-        description: Decide and post, but change nothing.
+        description: Decide and report, but change nothing.
         required: false
         default: false
         type: boolean
@@ -165,18 +163,8 @@ jobs:
           change gh pr merge "$number" --repo "$REPO" --squash --match-head-commit "$locked" --subject "$subject"
           echo "text=🟢 CE ${version} merged as \"${subject}\", deploying to staging and sandbox: ${url}" >> "$GITHUB_OUTPUT"
 
-      - name: Notify Slack
+      - name: Summary
         if: steps.lock.outputs.text != '' || steps.merge.outputs.text != ''
-        uses: extenda/actions/slack-notify@v0
-        with:
-          text: ${{ inputs.dry-run && '[dry run] ' || '' }}${{ steps.lock.outputs.text || steps.merge.outputs.text }}
-          service-account-key: ${{ secrets.SECRET_AUTH }}
-          channel: ${{ inputs.slack-channel }}
-
-      - name: Notify Slack on failure
-        if: failure()
-        uses: extenda/actions/slack-notify@v0
-        with:
-          text: "🔴 CE release train failed: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          service-account-key: ${{ secrets.SECRET_AUTH }}
-          channel: ${{ inputs.slack-channel }}
+        env:
+          TEXT: ${{ inputs.dry-run && '[dry run] ' || '' }}${{ steps.lock.outputs.text || steps.merge.outputs.text }}
+        run: echo "$TEXT" >> "$GITHUB_STEP_SUMMARY"
