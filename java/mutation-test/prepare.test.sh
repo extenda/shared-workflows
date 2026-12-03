@@ -92,8 +92,12 @@ check "auto on the default branch doesn't diff"
 args=$(output args)
 has "$args" 'test-compile org.pitest:pitest-maven:1.30.2:mutationCoverage "-DtargetClasses=com.foo.*" "-DtargetTests=com.foo.*Test"'
 check "full run mutates target-classes with the pinned goal"
-has "$args" 'dependency:copy "-Dartifact=org.pitest:pitest-junit5-plugin:1.2.3" "-DoutputDirectory=/runner/tmp/pitest" "-DadditionalClasspathElements=/runner/tmp/pitest/pitest-junit5-plugin-1.2.3.jar" test-compile'
-check "the JUnit 5 plugin is fetched in the same Maven run"
+has "$args" '"-DadditionalClasspathElements=/runner/tmp/pitest/pitest-junit5-plugin-1.2.3.jar"'
+check "the JUnit 5 plugin jar is on the PIT classpath"
+[[ $(output junit5) == true ]]
+check "the JUnit 5 plugin is fetched by the separate step"
+lacks "$args" 'dependency:copy' && lacks "$args" 'artifact=' && lacks "$args" 'outputDirectory'
+check "the main Maven call doesn't fetch the plugin"
 lacks "$args" 'mutators'
 check "empty inputs pass no setting"
 [[ $(output threshold) == 0 ]]
@@ -147,7 +151,7 @@ run_prepare "$PLAIN" CHANGED_ONLY=false \
   EXCLUDED_CLASSES=$'com.foo.A,\ncom.foo.B\n' JVM_ARGS=$'-Xmx1g\n-Dx=1' \
   EXTRA_ARGS=$'-Dverbose=true\n-DfullMutationMatrix=true\n'
 args=$(output args)
-[[ $status == 0 && $(wc -l < "$outputs" | tr -d ' ') == 5 ]]
+[[ $status == 0 && $(wc -l < "$outputs" | tr -d ' ') == 6 ]]
 check "multi-line inputs keep every output on one line"
 has "$args" '"-DexcludedClasses=com.foo.A,com.foo.B"'
 check "multi-line list inputs are joined with commas"
@@ -175,7 +179,7 @@ run_prepare "$COMMENTED" CHANGED_ONLY=false
 args=$(output args)
 has "$args" 'pitest-maven:1.30.2:mutationCoverage'
 check "a commented-out pitest-maven keeps the pinned goal"
-has "$args" 'additionalClasspathElements'
+has "$args" 'additionalClasspathElements' && [[ $(output junit5) == true ]]
 check "a commented-out pitest-junit5-plugin still adds the plugin"
 
 DECLARED=$(make_project declared '<project><modules><module>svc</module></modules></project>')
@@ -189,7 +193,7 @@ run_prepare "$DECLARED" CHANGED_ONLY=false THRESHOLD=60
 args=$(output args)
 has "$args" ' org.pitest:pitest-maven:mutationCoverage '
 check "a module POM's pitest-maven gets the versionless goal"
-lacks "$args" 'dependency:copy'
+lacks "$args" 'additionalClasspathElements' && [[ $(output junit5) == false ]]
 check "a POM pitest-junit5-plugin isn't fetched again"
 has "$args" '"-DmutationThreshold=60"'
 check "a POM pitest-maven still gets the input threshold"

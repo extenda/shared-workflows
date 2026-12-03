@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Works out the mutation test mode and the Maven arguments for the mutation-test action.
 # Runs in the Maven project directory. Reads the action inputs from the environment (see action.yaml)
-# and writes skipped, mode, threshold, artifact and args to $GITHUB_OUTPUT.
+# and writes skipped, junit5, mode, threshold, artifact and args to $GITHUB_OUTPUT.
 #
 # Usage: prepare.sh (tests: prepare.test.sh)
 set -euo pipefail
@@ -118,15 +118,6 @@ add() {
   fi
 }
 
-if ! pom_has pitest-junit5-plugin; then
-  # Fetch the JUnit 5 plugin in the same Maven run: dependency:copy runs first in each module
-  # and skips a jar it already copied.
-  jar_dir="${RUNNER_TEMP:?}/pitest"
-  args+=(dependency:copy)
-  add artifact "org.pitest:pitest-junit5-plugin:${JUNIT5_PLUGIN_VERSION:?}"
-  add outputDirectory "$jar_dir"
-  add additionalClasspathElements "$jar_dir/pitest-junit5-plugin-$JUNIT5_PLUGIN_VERSION.jar"
-fi
 args+=(test-compile "$goal")
 add targetClasses "$targets"
 add targetTests "$tests"
@@ -142,6 +133,12 @@ add threads "${THREADS:-}"
 add timeoutFactor "${TIMEOUT_FACTOR:-}"
 add timeoutConstant "${TIMEOUT_CONSTANT:-}"
 add jvmArgs "$JVM_ARGS"
+junit5=false
+if ! pom_has pitest-junit5-plugin; then
+  # The action's fetch step copies the JUnit 5 plugin here first, in a separate `-N` Maven call.
+  junit5=true
+  add additionalClasspathElements "${RUNNER_TEMP:?}/pitest/pitest-junit5-plugin-${JUNIT5_PLUGIN_VERSION:?}.jar"
+fi
 add outputFormats XML,HTML
 add timestampedReports false
 add failWhenNoMutations false
@@ -160,6 +157,7 @@ fi
 
 {
   echo "skipped=$skipped"
+  echo "junit5=$junit5"
   echo "mode=$mode"
   echo "threshold=$threshold"
   echo "artifact=$artifact"

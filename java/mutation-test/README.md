@@ -25,7 +25,8 @@ with `-D` settings and adds `pitest-junit5-plugin` to the classpath itself.
   Its `<configuration>` wins over the action's `-D` settings,
   so a POM `targetClasses` also stops changed-only from narrowing the run,
   and the summary leaves out the threshold.
-  The JUnit 5 plugin is added only when the POM doesn't declare `pitest-junit5-plugin`.
+  The JUnit 5 plugin is fetched (a separate `-N` Maven call) and added
+  only when the POM doesn't declare `pitest-junit5-plugin`.
   Commented-out declarations don't count.
 - **List inputs can be YAML `|` blocks.** Their lines are joined with commas (`extra-args`: with spaces).
 

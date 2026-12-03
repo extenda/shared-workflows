@@ -144,6 +144,19 @@ runs:
         EVENT_NAME: ${{ github.event_name }}
       run: bash "$GITHUB_ACTION_PATH/prepare.sh"
 
+    - name: Fetch the PIT JUnit 5 plugin
+      if: steps.prepare.outputs.skipped != 'true' && steps.prepare.outputs.junit5 == 'true'
+      uses: extenda/actions/maven@v0
+      with:
+        working-directory: ${{ inputs.working-directory }}
+        service-account-key: ${{ inputs.service-account-key }}
+        args: >-
+          -N
+          -q
+          dependency:copy
+          -Dartifact=org.pitest:pitest-junit5-plugin:${{ inputs.junit5-plugin-version }}
+          -DoutputDirectory=${{ runner.temp }}/pitest
+
     # args holds literal double quotes around each -D value; see the note on add() in prepare.sh.
     - name: Run mutation test
       id: run
