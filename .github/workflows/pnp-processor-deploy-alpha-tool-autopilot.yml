@@ -100,7 +100,6 @@ jobs:
           service-definition: ${{ inputs.service-definition }}
           image: eu.gcr.io/extenda/${{ secrets.GCR_image_name }}:${{ steps.semver.outputs.release-version }}
           update-dns: always
-          workflow-env-vars: ${{ inputs.workflow-env-vars }}
 
 
       - name: Deploy to Autopilot prod
@@ -112,7 +111,6 @@ jobs:
           service-definition: ${{ inputs.service-definition }}
           image: eu.gcr.io/extenda/${{ secrets.GCR_image_name }}:${{ steps.semver.outputs.release-version }}
           update-dns: always
-          workflow-env-vars: ${{ inputs.workflow-env-vars }}
 
       - name: Dora Component
         if: ${{ inputs.release-version == true && inputs.dora-component != ''}}
