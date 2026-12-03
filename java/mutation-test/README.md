@@ -21,6 +21,13 @@ with `-D` settings and adds `pitest-junit5-plugin` to the classpath itself.
   When PIT fails, the summary says so.
   The HTML report is uploaded as the `pit-reports` artifact for 7 days,
   suffixed with the `working-directory` when it isn't `.`.
+- **A short log.** The step log starts with the mode, the targets and the PIT version;
+  the changed classes and the Maven arguments are collapsed groups.
+  PIT runs with `-Dverbosity=QUIET` and its plugin list at `warn`,
+  so the log keeps the module headers and PIT's statistics without the spinner and minion JVM warnings.
+  The result is a log line and an annotation on the run: the score as a notice,
+  a failed PIT run as an error, a skipped run as a notice.
+  For PIT's full log, set `extra-args: -Dverbosity=DEFAULT -Dorg.slf4j.simpleLogger.log.org.pitest=info`.
 - **A POM that declares `pitest-maven` itself** keeps its plugin version.
   Its `<configuration>` wins over the action's `-D` settings,
   so a POM `targetClasses` also stops changed-only from narrowing the run,

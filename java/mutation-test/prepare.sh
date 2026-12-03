@@ -2,6 +2,7 @@
 # Works out the mutation test mode and the Maven arguments for the mutation-test action.
 # Runs in the Maven project directory. Reads the action inputs from the environment (see action.yaml)
 # and writes skipped, junit5, mode, threshold, artifact and args to $GITHUB_OUTPUT.
+# Logs a short header, with the changed classes and the Maven arguments in collapsed groups.
 #
 # Usage: prepare.sh (tests: prepare.test.sh)
 set -euo pipefail
@@ -96,9 +97,12 @@ if [[ -z "$tests" ]]; then
 fi
 
 goal="org.pitest:pitest-maven:${PITEST_VERSION:?}:mutationCoverage"
-threshold="${THRESHOLD:-0}"
+engine="PIT $PITEST_VERSION"
+# Empty when the input is: PIT then applies its 0, and the summary leaves the threshold out.
+threshold="${THRESHOLD:-}"
 if pom_has pitest-maven; then
   goal="org.pitest:pitest-maven:mutationCoverage"
+  engine="PIT from the POM"
   mode="$mode; the POM's pitest-maven configuration overrides these inputs"
   # The POM may set its own mutationThreshold, so the summary doesn't claim one.
   threshold=
@@ -118,7 +122,7 @@ add() {
   fi
 }
 
-args+=(test-compile "$goal")
+args+=(-ntp test-compile "$goal")
 add targetClasses "$targets"
 add targetTests "$tests"
 add excludedClasses "$EXCLUDED_CLASSES"
@@ -142,6 +146,10 @@ fi
 add outputFormats XML,HTML
 add timestampedReports false
 add failWhenNoMutations false
+# A readable CI log: no spinner or minion JVM chatter (verbosity), and no list of PIT's plugins per module
+# (the mojo's INFO lines). PIT's statistics still print. extra-args comes later, so it can override both.
+add verbosity QUIET
+add org.slf4j.simpleLogger.log.org.pitest warn
 if [[ -n "$EXTRA_ARGS" ]]; then
   args+=("$EXTRA_ARGS")
 fi
@@ -163,5 +171,23 @@ fi
   echo "artifact=$artifact"
   echo "args=${args[*]}"
 } >> "${GITHUB_OUTPUT:?}"
-echo "Mode: $mode"
-echo "Maven: ${args[*]}"
+# The log: a short header, the details in collapsed groups. Backticks are Markdown, for the summary only.
+plain="${mode//\`/}"
+if [[ "$skipped" == true ]]; then
+  echo "Mutation test: skipped ($plain)"
+  echo "::notice title=Mutation test::Skipped: no main class in target-classes changed since $base"
+  exit 0
+fi
+echo "Mutation test: $plain"
+if [[ "$junit5" == true ]]; then
+  engine="$engine (+ JUnit 5 plugin ${JUNIT5_PLUGIN_VERSION})"
+fi
+echo "  targets ${TARGET_CLASSES}, ${engine}${THREADS:+, threads $THREADS}"
+if [[ "$changed" == true ]]; then
+  echo "::group::Changed classes ($count)"
+  tr ',' '\n' <<< "$targets" | grep -v '\$\*$'
+  echo "::endgroup::"
+fi
+echo "::group::Maven arguments"
+printf '%s\n' "${args[@]}"
+echo "::endgroup::"

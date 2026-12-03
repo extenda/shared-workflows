@@ -136,6 +136,17 @@ class SummaryTest(unittest.TestCase):
         self.assertIn('(1 of 1 detected)', text)
         self.assertNotIn('threshold', text)
 
+    def test_reports_a_skipped_run(self):
+        text = mutation.summary([], 'changed-only, no main class changed', '', 'skipped')
+        self.assertIn('Skipped: PIT did not run.', text)
+        self.assertNotIn('No mutations', text)
+
+    def test_shows_jvm_names_as_java_names(self):
+        self.assertEqual(mutation.readable('removed call to java/security/SecureRandom::nextBytes'),
+                         'removed call to java.security.SecureRandom::nextBytes')
+        self.assertEqual(mutation.readable('Replaced integer division with multiplication'),
+                         'Replaced integer division with multiplication')
+
     def test_reports_a_failed_run_without_a_report(self):
         text = mutation.summary([], 'full', '0', 'failure')
         self.assertIn('PIT failed before it wrote a report', text)
@@ -146,6 +157,36 @@ class SummaryTest(unittest.TestCase):
         text = mutation.summary(mutation.read_mutations(self.dir.name), 'full', '60', 'failure')
         self.assertIn('**PIT failed**', text)
         self.assertIn('**Mutation score: 0%** (0 of 1 detected; threshold 60%)', text)
+
+    def test_logs_the_score_and_annotates_it(self):
+        write_report(self.dir.name, mutation_xml('KILLED'), mutation_xml('TIMED_OUT'),
+                     mutation_xml('SURVIVED'), mutation_xml('NO_COVERAGE'))
+        self.assertEqual(mutation.log_lines(mutation.read_mutations(self.dir.name), '60'), [
+            'Mutation score: 50% (2 of 4 detected; 1 survived, 1 no coverage; threshold 60%)',
+            '::notice title=Mutation score::50%25 (2 of 4 detected; 1 survived, 1 no coverage; threshold 60%25)'])
+
+    def test_logs_only_what_is_undetected(self):
+        write_report(self.dir.name, mutation_xml('KILLED'))
+        self.assertEqual(mutation.log_lines(mutation.read_mutations(self.dir.name), '')[0],
+                         'Mutation score: 100% (1 of 1 detected)')
+
+    def test_logs_a_failed_run_as_an_error(self):
+        write_report(self.dir.name, mutation_xml('SURVIVED'))
+        lines = mutation.log_lines(mutation.read_mutations(self.dir.name), '60', 'failure')
+        self.assertEqual(lines[0], 'Mutation score: 0% (0 of 1 detected; 1 survived; threshold 60%); PIT failed')
+        self.assertTrue(lines[1].startswith('::error title=Mutation test::'))
+        self.assertTrue(mutation.log_lines([], '', 'failure')[1].startswith('::error '))
+
+    def test_logs_a_skipped_run_without_an_annotation(self):
+        self.assertEqual(mutation.log_lines([], '', 'skipped'), ['Mutation test: skipped, PIT did not run.'])
+
+    def test_summary_command_logs_the_score(self):
+        write_report(self.dir.name, mutation_xml('KILLED'))
+        summary = os.path.join(self.dir.name, 'summary.md')
+        with mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+            mutation.main(['summary', '--reports', self.dir.name, '--summary', summary,
+                           '--output', os.path.join(self.dir.name, 'output')])
+        self.assertTrue(out.getvalue().startswith('Mutation score: 100% (1 of 1 detected)\n::notice '))
 
     def test_writes_no_outputs_for_a_failed_run_without_a_report(self):
         output = os.path.join(self.dir.name, 'output')

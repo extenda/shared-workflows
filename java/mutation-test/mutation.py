@@ -6,7 +6,7 @@ targets  Prints the PIT targetClasses of the main classes a branch changed, comm
 pom-has  Exits 0 when a pom.xml under the current directory declares the artifactId,
          ignoring XML comments and target directories.
 summary  Writes the Markdown report of every mutations.xml under a directory, and the
-         score, killed, survived and total outputs.
+         score, killed, survived and total outputs. Logs a one-line result, and annotates it.
 """
 import argparse
 import glob
@@ -98,13 +98,35 @@ def cell(text):
     return text.replace('|', '\\|').replace('\n', ' ')
 
 
+JVM_NAME_SLASH = re.compile(r'(?<=\w)/(?=\w)')
+
+
+def readable(description):
+    """PIT describes calls with JVM names (`java/util/List::add`): this makes them dotted Java names."""
+    return JVM_NAME_SLASH.sub('.', description)
+
+
+def detected_text(mutations, threshold):
+    """`42 of 44 detected; 1 survived, 1 no coverage; threshold 60%`, leaving out what is zero or unset."""
+    parts = [f'{sum(m["detected"] for m in mutations)} of {len(mutations)} detected']
+    undetected = [f'{n} {label}' for status, label in (('SURVIVED', 'survived'), ('NO_COVERAGE', 'no coverage'))
+                  if (n := sum(m['status'] == status for m in mutations))]
+    if undetected:
+        parts.append(', '.join(undetected))
+    if threshold:
+        parts.append(f'threshold {threshold}%')
+    return '; '.join(parts)
+
+
 def summary(mutations, mode, threshold, outcome=''):
     """The Markdown report. An empty threshold is left out (the POM's pitest-maven may set its own);
     outcome is the PIT step's outcome, so a failed run never reads as an empty one."""
     lines = ['## Mutation testing', '', f'Mode: {mode}.', '']
     failed = outcome == 'failure'
     if not mutations:
-        if failed:
+        if outcome == 'skipped':
+            lines.append('Skipped: PIT did not run.')
+        elif failed:
             lines.append('**PIT failed before it wrote a report.** See the log of the "Run mutation test" step.')
         else:
             lines.append('No mutations: no `mutations.xml` was found, or PIT generated no mutants.')
@@ -133,10 +155,31 @@ def summary(mutations, mode, threshold, outcome=''):
                   '|---|---|---:|---|---|---|']
         for m in undetected[:MAX_ROWS]:
             lines.append(f'| `{cell(m["class"])}` | `{cell(m["method"])}` | {m["line"]} | {m["status"]} '
-                         f'| {cell(m["mutator"])} | {cell(m["description"])} |')
+                         f'| {cell(m["mutator"])} | {cell(readable(m["description"]))} |')
         if len(undetected) > MAX_ROWS:
             lines += ['', f'+{len(undetected) - MAX_ROWS} more in the HTML report artifact.']
     return '\n'.join(lines) + '\n'
+
+
+def command_data(text):
+    """Escapes a workflow command's message."""
+    return text.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+
+
+def log_lines(mutations, threshold, outcome=''):
+    """The result for the step log: a plain line, then a workflow command that annotates the run."""
+    if not mutations:
+        if outcome == 'skipped':
+            return ['Mutation test: skipped, PIT did not run.']
+        if outcome == 'failure':
+            return ['Mutation test: PIT failed before it wrote a report.',
+                    '::error title=Mutation test::PIT failed before it wrote a report; see "Run mutation test"']
+        return ['Mutation test: no mutants.']
+    result = f'{score(mutations)}% ({detected_text(mutations, threshold)})'
+    if outcome == 'failure':
+        return [f'Mutation score: {result}; PIT failed',
+                f'::error title=Mutation test::{command_data(f"PIT failed, for example below a threshold. Score {result}")}']
+    return [f'Mutation score: {result}', f'::notice title=Mutation score::{command_data(result)}']
 
 
 def write_outputs(mutations, output):
@@ -175,6 +218,7 @@ def main(argv=None):
 
     mutations = read_mutations(args.reports)
     text = summary(mutations, args.mode, args.threshold, args.outcome)
+    print('\n'.join(log_lines(mutations, args.threshold, args.outcome)))
     if args.summary:
         with open(args.summary, 'a', encoding='utf-8') as out:
             out.write(text)

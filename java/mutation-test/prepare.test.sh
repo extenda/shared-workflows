@@ -100,8 +100,18 @@ lacks "$args" 'dependency:copy' && lacks "$args" 'artifact=' && lacks "$args" 'o
 check "the main Maven call doesn't fetch the plugin"
 lacks "$args" 'mutators'
 check "empty inputs pass no setting"
-[[ $(output threshold) == 0 ]]
-check "the input threshold goes to the summary"
+[[ -z $(output threshold) ]]
+check "no threshold input leaves the threshold out of the summary"
+has "$args" '"-Dverbosity=QUIET" "-Dorg.slf4j.simpleLogger.log.org.pitest=warn"'
+check "PIT logs quietly"
+[[ "$args" == -ntp\ * ]]
+check "Maven shows no transfer progress"
+has "$out" $'Mutation test: full\n  targets com.foo.*, PIT 1.30.2 (+ JUnit 5 plugin 1.2.3), threads 4\n'
+check "the log starts with a short header"
+has "$out" $'::group::Maven arguments\n-ntp\ntest-compile\n' && has "$out" $'\n"-Dthreads=4"\n'
+check "the Maven arguments are a log group, one per line"
+lacks "$out" 'Changed classes'
+check "a full run lists no changed classes"
 [[ $(output artifact) == pit-reports ]]
 check "the default artifact name is pit-reports"
 
@@ -121,6 +131,10 @@ has "$args" '"-DtargetClasses=com.foo.Greeter,com.foo.Greeter$*,com.foo.internal
 check "a branch mutates only the changed main classes"
 has "$(output mode)" 'changed-only, 2 changed main classes since `origin/master`'
 check "the mode counts the changed classes"
+has "$out" 'Mutation test: changed-only, 2 changed main classes since origin/master'
+check "the log header has no Markdown backticks"
+has "$out" $'::group::Changed classes (2)\ncom.foo.Greeter\ncom.foo.internal.Tool\n::endgroup::'
+check "the changed classes are a log group, without their nested-class globs"
 
 run_prepare "$PLAIN" TARGET_CLASSES='com.foo.Greeter*'
 args=$(output args)
@@ -130,6 +144,10 @@ check "a branch keeps only the changed classes within target-classes"
 run_prepare "$PLAIN" TARGET_CLASSES='com.bar.*'
 [[ $status == 0 && $(output skipped) == true ]]
 check "no changed class within target-classes skips"
+has "$out" '::notice title=Mutation test::Skipped: no main class in target-classes changed since origin/master'
+check "a skipped run leaves a notice"
+lacks "$out" 'Maven arguments'
+check "a skipped run logs no Maven arguments"
 
 run_prepare "$PLAIN" DEFAULT_BRANCH=
 [[ $status == 0 ]] && has "$(output mode)" 'since `origin/master`'
@@ -159,6 +177,11 @@ has "$args" '"-DjvmArgs=-Xmx1g,-Dx=1"'
 check "multi-line jvm-args are joined with commas"
 has "$args" ' -Dverbose=true -DfullMutationMatrix=true'
 check "multi-line extra-args are joined with spaces"
+
+run_prepare "$PLAIN" CHANGED_ONLY=false EXTRA_ARGS='-Dverbosity=DEFAULT'
+args=$(output args)
+has "$args" '"-Dverbosity=QUIET" "-Dorg.slf4j.simpleLogger.log.org.pitest=warn" -Dverbosity=DEFAULT'
+check "extra-args comes after the quiet settings, so it overrides them"
 
 run_prepare "$PLAIN" CHANGED_ONLY=false EXCLUDED_METHODS='say"hi'
 [[ $status != 0 ]]
@@ -195,6 +218,8 @@ has "$args" ' org.pitest:pitest-maven:mutationCoverage '
 check "a module POM's pitest-maven gets the versionless goal"
 lacks "$args" 'additionalClasspathElements' && [[ $(output junit5) == false ]]
 check "a POM pitest-junit5-plugin isn't fetched again"
+has "$out" 'targets com.foo.*, PIT from the POM, threads 4'
+check "the log header names the POM's PIT"
 has "$args" '"-DmutationThreshold=60"'
 check "a POM pitest-maven still gets the input threshold"
 [[ -z $(output threshold) ]]
