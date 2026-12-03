@@ -63,19 +63,14 @@ jobs:
           SERVICE_DEFINITION: ${{ inputs.service-definition }}
           TARGET_ENV: ${{ inputs.release-version && 'production' || 'staging' }}
         run: |
-          while IFS= read -r line || [ -n "$line" ]; do
-            line="${line%$'\r'}"
-            [ -z "$line" ] && continue
-            key="${line%%=*}"
-            value="${line#*=}"
-            if [ "$key" = "$line" ] || [ -z "$value" ]; then
-              continue
+          # One KEY=VALUE per line; lines with an empty value (blank form fields) are skipped.
+          while IFS= read -r line; do
+            if [[ "${line%$'\r'}" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.+)$ ]]; then
+              KEY="${BASH_REMATCH[1]}" VALUE="${BASH_REMATCH[2]}" \
+                yq -i '.environments[strenv(TARGET_ENV)].env[strenv(KEY)] = strenv(VALUE)' "$SERVICE_DEFINITION"
+              echo "Set ${BASH_REMATCH[1]} in $TARGET_ENV env"
             fi
-            KEY="$key" VALUE="$value" yq -i \
-              '.environments[strenv(TARGET_ENV)].env[strenv(KEY)] = strenv(VALUE)' "$SERVICE_DEFINITION"
-            echo "Set $key for $TARGET_ENV"
           done <<< "$WORKFLOW_ENV_VARS"
-          yq ".environments[strenv(TARGET_ENV)].env" "$SERVICE_DEFINITION" | grep '^CONFIG_' || true
 
       - uses: extenda/actions/gcp-secret-manager@v0
         with:
