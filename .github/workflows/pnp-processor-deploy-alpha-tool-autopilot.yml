@@ -39,7 +39,7 @@ on:
         required: false
         default: 'v'
       workflow-env-vars:
-        description: 'key/value pairs separated by commas to pass as deploy environment variables'
+        description: 'KEY=VALUE pairs, one per line, written into the service definition env before deploy. Pairs with an empty value are skipped.'
         type: string
         required: false
 jobs:
@@ -53,7 +53,30 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      
+
+      # extenda/actions/cloud-deploy has no workflow-env-vars input and only applies the env from the
+      # service definition, so the workflow env vars are written into that file before deploying.
+      - name: Add workflow env vars to service definition
+        if: ${{ inputs.workflow-env-vars != '' }}
+        env:
+          WORKFLOW_ENV_VARS: ${{ inputs.workflow-env-vars }}
+          SERVICE_DEFINITION: ${{ inputs.service-definition }}
+          TARGET_ENV: ${{ inputs.release-version && 'production' || 'staging' }}
+        run: |
+          while IFS= read -r line || [ -n "$line" ]; do
+            line="${line%$'\r'}"
+            [ -z "$line" ] && continue
+            key="${line%%=*}"
+            value="${line#*=}"
+            if [ "$key" = "$line" ] || [ -z "$value" ]; then
+              continue
+            fi
+            KEY="$key" VALUE="$value" yq -i \
+              '.environments[strenv(TARGET_ENV)].env[strenv(KEY)] = strenv(VALUE)' "$SERVICE_DEFINITION"
+            echo "Set $key for $TARGET_ENV"
+          done <<< "$WORKFLOW_ENV_VARS"
+          yq ".environments[strenv(TARGET_ENV)].env" "$SERVICE_DEFINITION" | grep '^CONFIG_' || true
+
       - uses: extenda/actions/gcp-secret-manager@v0
         with:
           service-account-key: ${{ secrets.SECRET_AUTH }}
