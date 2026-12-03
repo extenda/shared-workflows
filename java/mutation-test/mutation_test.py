@@ -49,6 +49,52 @@ class TargetsTest(unittest.TestCase):
         path = 'src/main/java/com/example/Greeter.java'
         self.assertEqual(len(mutation.targets([path, path])), 2)
 
+    def test_keeps_only_classes_within_the_target_globs(self):
+        paths = ['src/main/java/com/example/Greeter.java',
+                 'src/main/java/com/example/deep/Nested.java',
+                 'src/main/java/com/other/Tool.java']
+        self.assertEqual(mutation.targets(paths, 'com.example.*'),
+                         ['com.example.Greeter', 'com.example.Greeter$*',
+                          'com.example.deep.Nested', 'com.example.deep.Nested$*'])
+        self.assertEqual(mutation.targets(paths, 'com.other.T??l, com.example.G*'),
+                         ['com.example.Greeter', 'com.example.Greeter$*', 'com.other.Tool', 'com.other.Tool$*'])
+
+    def test_glob_dots_are_literal(self):
+        self.assertEqual(mutation.targets(['src/main/java/comXexample/A.java'], 'com.example.*'), [])
+
+    def test_empty_globs_keep_everything(self):
+        self.assertEqual(len(mutation.targets(['src/main/java/a/B.java'], '')), 2)
+
+
+class PomHasTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def pom(self, path, text):
+        os.makedirs(os.path.join(self.dir.name, path), exist_ok=True)
+        with open(os.path.join(self.dir.name, path, 'pom.xml'), 'w', encoding='utf-8') as out:
+            out.write(text)
+
+    def test_finds_a_module_declaration(self):
+        self.pom('.', '<project/>')
+        self.pom('svc', '<plugin><artifactId>\n  pitest-maven\n</artifactId></plugin>')
+        self.assertTrue(mutation.pom_has(self.dir.name, 'pitest-maven'))
+
+    def test_ignores_comments(self):
+        self.pom('.', '<project><!-- <artifactId>pitest-maven</artifactId>\n --></project>')
+        self.assertFalse(mutation.pom_has(self.dir.name, 'pitest-maven'))
+
+    def test_ignores_target_directories(self):
+        self.pom('target/classes', '<artifactId>pitest-maven</artifactId>')
+        self.assertFalse(mutation.pom_has(self.dir.name, 'pitest-maven'))
+
+    def test_needs_the_whole_artifact_id(self):
+        self.pom('.', '<artifactId>pitest-maven-extra</artifactId>')
+        self.assertFalse(mutation.pom_has(self.dir.name, 'pitest-maven'))
+
 
 class SummaryTest(unittest.TestCase):
     def setUp(self):
@@ -84,6 +130,30 @@ class SummaryTest(unittest.TestCase):
         self.assertIn('No mutations', text)
         self.assertEqual(mutation.score([]), 0)
 
+    def test_leaves_out_an_empty_threshold(self):
+        write_report(self.dir.name, mutation_xml('KILLED'))
+        text = mutation.summary(mutation.read_mutations(self.dir.name), 'full', '')
+        self.assertIn('(1 of 1 detected)', text)
+        self.assertNotIn('threshold', text)
+
+    def test_reports_a_failed_run_without_a_report(self):
+        text = mutation.summary([], 'full', '0', 'failure')
+        self.assertIn('PIT failed before it wrote a report', text)
+        self.assertNotIn('No mutations', text)
+
+    def test_reports_a_failed_run_with_a_report(self):
+        write_report(self.dir.name, mutation_xml('SURVIVED'))
+        text = mutation.summary(mutation.read_mutations(self.dir.name), 'full', '60', 'failure')
+        self.assertIn('**PIT failed**', text)
+        self.assertIn('**Mutation score: 0%** (0 of 1 detected; threshold 60%)', text)
+
+    def test_writes_no_outputs_for_a_failed_run_without_a_report(self):
+        output = os.path.join(self.dir.name, 'output')
+        summary = os.path.join(self.dir.name, 'summary.md')
+        mutation.main(['summary', '--reports', self.dir.name, '--summary', summary, '--output', output,
+                       '--outcome', 'failure'])
+        self.assertFalse(os.path.exists(output))
+
     def test_writes_outputs(self):
         write_report(self.dir.name, mutation_xml('KILLED'), mutation_xml('SURVIVED'))
         output = os.path.join(self.dir.name, 'output')
@@ -97,6 +167,24 @@ class SummaryTest(unittest.TestCase):
                 mock.patch('sys.stdout', new_callable=io.StringIO) as out:
             mutation.main(['targets'])
         self.assertEqual(out.getvalue(), 'a.B,a.B$*\n')
+
+    def test_targets_command_filters_by_within(self):
+        with mock.patch('sys.stdin', io.StringIO('src/main/java/a/B.java\nsrc/main/java/c/D.java\n')), \
+                mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+            mutation.main(['targets', '--within', 'c.*'])
+        self.assertEqual(out.getvalue(), 'c.D,c.D$*\n')
+
+    def test_pom_has_command_exit_status(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, 'pom.xml'), 'w', encoding='utf-8') as out:
+                out.write('<artifactId>pitest-maven</artifactId>')
+            cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                self.assertEqual(mutation.main(['pom-has', 'pitest-maven']), 0)
+                self.assertEqual(mutation.main(['pom-has', 'pitest-junit5-plugin']), 1)
+            finally:
+                os.chdir(cwd)
 
 
 if __name__ == '__main__':

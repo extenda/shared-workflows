@@ -15,5 +15,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: ShellCheck
+        run: shellcheck ./*.sh
+
+      - name: Prepare script tests
+        run: ./prepare.test.sh
+
       - name: Mutation script tests
         run: python3 -m unittest mutation_test

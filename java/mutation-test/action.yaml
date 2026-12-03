@@ -60,8 +60,9 @@ inputs:
     default: ''
   changed-only:
     description: >-
-      Mutate only the main classes changed since base-ref: `true`, `false`, or `auto`, which is true on
-      every branch except the default branch and on every event except workflow_dispatch.
+      Mutate only the main classes changed since base-ref, within working-directory and target-classes:
+      `true`, `false`, or `auto`, which is true on every branch except the default branch
+      and on every event except workflow_dispatch and schedule.
     required: false
     default: auto
   base-ref:
@@ -74,6 +75,12 @@ inputs:
     default: .
   extra-args:
     description: Further Maven arguments appended as given, e.g. `-Dverbose=true` for any other PIT setting.
+    required: false
+    default: ''
+  artifact-name:
+    description: >-
+      The name of the uploaded HTML report artifact.
+      Defaults to `pit-reports`, suffixed with the working-directory when it isn't `.`.
     required: false
     default: ''
   pitest-version:
@@ -128,120 +135,18 @@ runs:
         CHANGED_ONLY: ${{ inputs.changed-only }}
         BASE_REF: ${{ inputs.base-ref }}
         EXTRA_ARGS: ${{ inputs.extra-args }}
+        ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
         PITEST_VERSION: ${{ inputs.pitest-version }}
         JUNIT5_PLUGIN_VERSION: ${{ inputs.junit5-plugin-version }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         REF_NAME: ${{ github.ref_name }}
         EVENT_NAME: ${{ github.event_name }}
-      run: |
-        set -euo pipefail
+      run: bash "$GITHUB_ACTION_PATH/prepare.sh"
 
-        pom_has() {
-          grep -rqs --include=pom.xml --exclude-dir=target "<artifactId>$1</artifactId>" .
-        }
-
-        case "$CHANGED_ONLY" in
-          auto)
-            changed=false
-            if [[ "$EVENT_NAME" != workflow_dispatch && "$REF_NAME" != "$DEFAULT_BRANCH" ]]; then
-              changed=true
-            fi
-            ;;
-          true | false) changed="$CHANGED_ONLY" ;;
-          *)
-            echo "::error::changed-only must be auto, true or false, not '$CHANGED_ONLY'"
-            exit 1
-            ;;
-        esac
-
-        targets="$TARGET_CLASSES"
-        mode=full
-        skipped=false
-        if [[ "$changed" == true ]]; then
-          base="${BASE_REF:-origin/$DEFAULT_BRANCH}"
-          if ! git rev-parse --verify --quiet "$base^{commit}" > /dev/null; then
-            echo "::error::changed-only needs $base: check out with fetch-depth: 0, or set base-ref"
-            exit 1
-          fi
-          targets=$(git diff --name-only --diff-filter=AMR "$base...HEAD" | python3 "$GITHUB_ACTION_PATH/mutation.py" targets)
-          if [[ -z "$targets" ]]; then
-            skipped=true
-            mode="changed-only, no main class changed since \`$base\`"
-          else
-            count=$(tr ',' '\n' <<< "$targets" | grep -cv '\$\*$')
-            mode="changed-only, $count changed main classes since \`$base\`"
-          fi
-        fi
-
-        tests="$TARGET_TESTS"
-        if [[ -z "$tests" ]]; then
-          tests=$(sed 's/,/Test,/g; s/$/Test/' <<< "$TARGET_CLASSES")
-        fi
-
-        goal="org.pitest:pitest-maven:$PITEST_VERSION:mutationCoverage"
-        if pom_has pitest-maven; then
-          goal="org.pitest:pitest-maven:mutationCoverage"
-          mode="$mode; the POM's pitest-maven configuration overrides these inputs"
-        fi
-
-        junit5=false
-        jar="$RUNNER_TEMP/pitest/pitest-junit5-plugin-$JUNIT5_PLUGIN_VERSION.jar"
-        if ! pom_has pitest-junit5-plugin; then
-          junit5=true
-        fi
-
-        args=(test-compile "$goal")
-        add() {
-          if [[ -n "$2" ]]; then
-            args+=("\"-D$1=$2\"")
-          fi
-        }
-        add targetClasses "$targets"
-        add targetTests "$tests"
-        add excludedClasses "$EXCLUDED_CLASSES"
-        add excludedMethods "$EXCLUDED_METHODS"
-        add excludedTestClasses "$EXCLUDED_TEST_CLASSES"
-        add avoidCallsTo "$AVOID_CALLS_TO"
-        add mutators "$MUTATORS"
-        add features "$FEATURES"
-        add mutationThreshold "$THRESHOLD"
-        add coverageThreshold "$COVERAGE_THRESHOLD"
-        add threads "$THREADS"
-        add timeoutFactor "$TIMEOUT_FACTOR"
-        add timeoutConstant "$TIMEOUT_CONSTANT"
-        add jvmArgs "$JVM_ARGS"
-        if [[ "$junit5" == true ]]; then
-          add additionalClasspathElements "$jar"
-        fi
-        add outputFormats XML,HTML
-        add timestampedReports false
-        add failWhenNoMutations false
-        if [[ -n "$EXTRA_ARGS" ]]; then
-          args+=("$EXTRA_ARGS")
-        fi
-
-        {
-          echo "skipped=$skipped"
-          echo "mode=$mode"
-          echo "junit5=$junit5"
-          echo "args=${args[*]}"
-        } >> "$GITHUB_OUTPUT"
-        echo "Mode: $mode"
-        echo "Maven: ${args[*]}"
-
-    - name: Fetch the PIT JUnit 5 plugin
-      if: steps.prepare.outputs.skipped != 'true' && steps.prepare.outputs.junit5 == 'true'
-      uses: extenda/actions/maven@v0
-      with:
-        working-directory: ${{ inputs.working-directory }}
-        service-account-key: ${{ inputs.service-account-key }}
-        args: >-
-          -N
-          dependency:copy
-          -Dartifact=org.pitest:pitest-junit5-plugin:${{ inputs.junit5-plugin-version }}
-          -DoutputDirectory=${{ runner.temp }}/pitest
-
+    # args holds literal double quotes around each -D value; see the note on add() in prepare.sh.
     - name: Run mutation test
+      id: run
       if: steps.prepare.outputs.skipped != 'true'
       uses: extenda/actions/maven@v0
       with:
@@ -256,14 +161,20 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         MODE: ${{ steps.prepare.outputs.mode }}
-        THRESHOLD: ${{ inputs.threshold }}
-      run: python3 "$GITHUB_ACTION_PATH/mutation.py" summary --reports . --mode "$MODE" --threshold "${THRESHOLD:-0}"
+        THRESHOLD: ${{ steps.prepare.outputs.threshold }}
+        OUTCOME: ${{ steps.run.outcome }}
+      run: >-
+        python3 "$GITHUB_ACTION_PATH/mutation.py" summary
+        --reports .
+        --mode "$MODE"
+        --threshold "$THRESHOLD"
+        --outcome "$OUTCOME"
 
     - name: Upload PIT report
       if: ${{ !cancelled() && steps.prepare.outputs.skipped != 'true' }}
       uses: actions/upload-artifact@v7
       with:
-        name: pit-reports
+        name: ${{ steps.prepare.outputs.artifact }}
         path: ${{ inputs.working-directory }}/**/target/pit-reports/
         if-no-files-found: ignore
         retention-days: 7

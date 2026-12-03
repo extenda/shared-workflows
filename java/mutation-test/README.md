@@ -5,17 +5,29 @@ The POM needs no PIT configuration: the action runs `org.pitest:pitest-maven:<ve
 with `-D` settings and adds `pitest-junit5-plugin` to the classpath itself.
 
 - **Unit tests only.** `*IT` and `*Pact*Test` are excluded by default.
-- **Changed classes on branches.** On a branch, only the main classes changed since the default branch are
-  mutated. The default branch and `workflow_dispatch` run fully. Open-source PIT has no incremental history
-  (`withHistory` needs Arcmutate), so this is the incremental mode.
-- **Surefire's argLine is reused.** PIT starts its minions with surefire's `<argLine>`, so the Mockito agent
-  (`test.jvm.args`) and the JaCoCo agent stay. `test-compile` runs JaCoCo's `prepare-agent`, so
-  `@{jacoco.argLine}` resolves. Extra JVM arguments go in `jvm-args`.
-- **The summary** shows the mode, the mutation score, the mutants by status and up to 50 surviving or
-  uncovered mutants. The HTML report is uploaded as the `pit-reports` artifact for 7 days.
-- **A POM that declares `pitest-maven` itself** keeps its plugin version. Its `<configuration>` wins over
-  the action's `-D` settings, so a POM `targetClasses` also stops changed-only from narrowing the run.
+- **Changed classes on branches.**
+  On a branch, only the main classes changed since the default branch are mutated,
+  within `working-directory` and `target-classes`.
+  The default branch, `workflow_dispatch` and `schedule` run fully.
+  Open-source PIT has no incremental history (`withHistory` needs Arcmutate),
+  so this is the incremental mode.
+- **Surefire's argLine is reused.**
+  PIT starts its minions with surefire's `<argLine>`,
+  so the Mockito agent (`test.jvm.args`) and the JaCoCo agent stay.
+  `test-compile` runs JaCoCo's `prepare-agent`, so `@{jacoco.argLine}` resolves.
+  Extra JVM arguments go in `jvm-args`.
+- **The summary** shows the mode, the mutation score, the mutants by status
+  and up to 50 surviving or uncovered mutants.
+  When PIT fails, the summary says so.
+  The HTML report is uploaded as the `pit-reports` artifact for 7 days,
+  suffixed with the `working-directory` when it isn't `.`.
+- **A POM that declares `pitest-maven` itself** keeps its plugin version.
+  Its `<configuration>` wins over the action's `-D` settings,
+  so a POM `targetClasses` also stops changed-only from narrowing the run,
+  and the summary leaves out the threshold.
   The JUnit 5 plugin is added only when the POM doesn't declare `pitest-junit5-plugin`.
+  Commented-out declarations don't count.
+- **List inputs can be YAML `|` blocks.** Their lines are joined with commas (`extra-args`: with spaces).
 
 ## Usage
 
@@ -85,8 +97,9 @@ Lists are comma separated.
 | `timeout-factor` | `timeoutFactor` | PIT `1.25` | Multiplier on a test's normal run time before a timeout |
 | `timeout-constant` | `timeoutConstant` | PIT `3000` | Milliseconds added to that timeout |
 | `jvm-args` | `jvmArgs` | | Extra minion JVM arguments, on top of surefire's argLine |
-| `changed-only` | | `auto` | `true`, `false`, or `auto`: true except on the default branch and `workflow_dispatch` |
+| `changed-only` | | `auto` | `true`, `false`, or `auto`: true except on the default branch, `workflow_dispatch` and `schedule` |
 | `base-ref` | | `origin/<default branch>` | What changed-only compares with; needs `fetch-depth: 0` |
+| `artifact-name` | | `pit-reports[-<working-directory>]` | The HTML report artifact; set it when the action runs twice on one directory |
 | `working-directory` | | `.` | The Maven project (root POM of a multi-module build) |
 | `extra-args` | | | Further Maven arguments, appended as given |
 | `pitest-version` | | `1.30.2` | pitest-maven version, unless the POM declares it |
@@ -120,6 +133,8 @@ The report is `target/pit-reports/index.html`.
 
 | File | Purpose |
 |---|---|
-| `action.yaml` | Works out the mode and settings, runs PIT and writes the summary |
-| `mutation.py` | `targets`: changed paths to PIT class globs; `summary`: the report and outputs |
+| `action.yaml` | Runs `prepare.sh`, then PIT, then writes the summary |
+| `prepare.sh` | Works out the mode, the Maven arguments and the artifact name |
+| `prepare.test.sh` | Tests for `prepare.sh`, with a stub `git`: `./prepare.test.sh` |
+| `mutation.py` | `targets`: changed paths to PIT class globs; `pom-has`: POM declarations; `summary`: the report and outputs |
 | `mutation_test.py` | Tests: `python3 -m unittest mutation_test` |
