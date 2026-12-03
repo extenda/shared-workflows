@@ -1,0 +1,19 @@
+name: Java mutation test tests
+
+on:
+  pull_request:
+    paths:
+      - 'java/mutation-test/**'
+      - '.github/workflows/java-mutation-test-tests.yml'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: java/mutation-test
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Mutation script tests
+        run: python3 -m unittest mutation_test
