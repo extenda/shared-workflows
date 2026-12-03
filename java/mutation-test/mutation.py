@@ -6,7 +6,7 @@ targets  Prints the PIT targetClasses of the main classes a branch changed, comm
 pom-has  Exits 0 when a pom.xml under the current directory declares the artifactId,
          ignoring XML comments and target directories.
 summary  Writes the Markdown report of every mutations.xml under a directory, and the
-         score, killed, survived and total outputs. Logs a one-line result, and annotates it.
+         score, detected, killed, survived and total outputs. Logs a one-line result, and annotates it.
 """
 import argparse
 import glob
@@ -185,6 +185,7 @@ def log_lines(mutations, threshold, outcome=''):
 def write_outputs(mutations, output):
     values = {
         'score': score(mutations),
+        'detected': sum(m['detected'] for m in mutations),
         'killed': sum(m['status'] == 'KILLED' for m in mutations),
         'survived': sum(m['status'] == 'SURVIVED' for m in mutations),
         'total': len(mutations),

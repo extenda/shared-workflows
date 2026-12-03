@@ -108,7 +108,7 @@ check "PIT logs quietly"
 check "Maven shows no transfer progress"
 has "$out" $'Mutation test: full\n  targets com.foo.*, PIT 1.30.2 (+ JUnit 5 plugin 1.2.3), threads 4\n'
 check "the log starts with a short header"
-has "$out" $'::group::Maven arguments\n-ntp\ntest-compile\n' && has "$out" $'\n"-Dthreads=4"\n'
+has "$out" $'::group::Maven arguments\n  -ntp\n  test-compile\n' && has "$out" $'\n  "-Dthreads=4"\n'
 check "the Maven arguments are a log group, one per line"
 lacks "$out" 'Changed classes'
 check "a full run lists no changed classes"
@@ -133,7 +133,7 @@ has "$(output mode)" 'changed-only, 2 changed main classes since `origin/master`
 check "the mode counts the changed classes"
 has "$out" 'Mutation test: changed-only, 2 changed main classes since origin/master'
 check "the log header has no Markdown backticks"
-has "$out" $'::group::Changed classes (2)\ncom.foo.Greeter\ncom.foo.internal.Tool\n::endgroup::'
+has "$out" $'::group::Changed classes (2)\n  com.foo.Greeter\n  com.foo.internal.Tool\n::endgroup::'
 check "the changed classes are a log group, without their nested-class globs"
 
 run_prepare "$PLAIN" TARGET_CLASSES='com.foo.Greeter*'
@@ -177,6 +177,14 @@ has "$args" '"-DjvmArgs=-Xmx1g,-Dx=1"'
 check "multi-line jvm-args are joined with commas"
 has "$args" ' -Dverbose=true -DfullMutationMatrix=true'
 check "multi-line extra-args are joined with spaces"
+
+run_prepare "$PLAIN" CHANGED_ONLY=false EXTRA_ARGS='::error::injected'
+[[ $status == 0 ]] && lacks "$out" $'\n::error' && has "$out" $'\n  ::error::injected'
+check "an input value can't start a workflow command in the log"
+
+run_prepare "$PLAIN" TARGET_CLASSES='com.bar.*' BASE_REF='origin/100%' FAKE_REFS='origin/100%'
+has "$out" '::notice title=Mutation test::Skipped: no main class in target-classes changed since origin/100%25'
+check "the base-ref is escaped in the skipped notice"
 
 run_prepare "$PLAIN" CHANGED_ONLY=false EXTRA_ARGS='-Dverbosity=DEFAULT'
 args=$(output args)

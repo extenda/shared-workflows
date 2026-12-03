@@ -98,8 +98,11 @@ outputs:
   score:
     description: The mutation score in percent (detected mutants over all mutants).
     value: ${{ steps.summary.outputs.score }}
+  detected:
+    description: The number of detected mutants, which the score counts (killed, timed out, memory or run error).
+    value: ${{ steps.summary.outputs.detected }}
   killed:
-    description: The number of killed mutants.
+    description: The number of mutants with status KILLED only; timed-out and errored mutants count as detected, not killed.
     value: ${{ steps.summary.outputs.killed }}
   survived:
     description: The number of surviving mutants.

@@ -119,7 +119,8 @@ Lists are comma separated.
 | Output | Description |
 |---|---|
 | `score` | Mutation score in percent: detected mutants over all mutants |
-| `killed` | Killed mutants |
+| `detected` | Detected mutants, which the score counts: killed, timed out, memory or run error |
+| `killed` | Mutants with status `KILLED` only; timed-out and errored ones are in `detected` |
 | `survived` | Surviving mutants |
 | `total` | All mutants |
 | `skipped` | `true` when changed-only found no changed main class and PIT didn't run |

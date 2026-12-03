@@ -172,10 +172,14 @@ fi
   echo "args=${args[*]}"
 } >> "${GITHUB_OUTPUT:?}"
 # The log: a short header, the details in collapsed groups. Backticks are Markdown, for the summary only.
+# Input values are indented, or escaped in a command's message, so none can start a workflow command.
 plain="${mode//\`/}"
 if [[ "$skipped" == true ]]; then
   echo "Mutation test: skipped ($plain)"
-  echo "::notice title=Mutation test::Skipped: no main class in target-classes changed since $base"
+  message="Skipped: no main class in target-classes changed since $base"
+  message="${message//%/%25}"
+  message="${message//$'\r'/%0D}"
+  echo "::notice title=Mutation test::${message//$'\n'/%0A}"
   exit 0
 fi
 echo "Mutation test: $plain"
@@ -185,9 +189,9 @@ fi
 echo "  targets ${TARGET_CLASSES}, ${engine}${THREADS:+, threads $THREADS}"
 if [[ "$changed" == true ]]; then
   echo "::group::Changed classes ($count)"
-  tr ',' '\n' <<< "$targets" | grep -v '\$\*$'
+  tr ',' '\n' <<< "$targets" | grep -v '\$\*$' | sed 's/^/  /'
   echo "::endgroup::"
 fi
 echo "::group::Maven arguments"
-printf '%s\n' "${args[@]}"
+printf '  %s\n' "${args[@]}"
 echo "::endgroup::"

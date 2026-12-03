@@ -201,7 +201,7 @@ class SummaryTest(unittest.TestCase):
         summary = os.path.join(self.dir.name, 'summary.md')
         mutation.main(['summary', '--reports', self.dir.name, '--summary', summary, '--output', output])
         with open(output, encoding='utf-8') as out:
-            self.assertEqual(out.read(), 'score=50\nkilled=1\nsurvived=1\ntotal=2\n')
+            self.assertEqual(out.read(), 'score=50\ndetected=1\nkilled=1\nsurvived=1\ntotal=2\n')
 
     def test_targets_command_reads_stdin(self):
         with mock.patch('sys.stdin', io.StringIO('src/main/java/a/B.java\n')), \
