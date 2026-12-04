@@ -22,9 +22,23 @@ on:
         required: false
         default: false
         type: boolean
+      every-weeks:
+        description: Lock only in weeks whose count of Mondays since 1970-01-01 divides by N. A manual lock ignores it.
+        required: false
+        default: 1
+        type: number
+      approve:
+        description: Approve the locked pull request as the Extenda Platform Bot before the merge.
+        required: false
+        default: false
+        type: boolean
     secrets:
       SECRET_AUTH:
         required: true
+      EXTENDA_BOT_APP_ID:
+        required: false
+      EXTENDA_BOT_PRIVATE_KEY:
+        required: false
 
 jobs:
   train:
@@ -42,13 +56,16 @@ jobs:
           LOCK_DAY: ${{ inputs.lock-day }}
           MERGE_DAY: ${{ inputs.merge-day }}
           ACTION: ${{ inputs.action }}
+          EVERY_WEEKS: ${{ inputs.every-weeks }}
         run: |
+          week=$(( ($(date -u +%s) / 86400 + 3) / 7 ))
           case "${ACTION:-$(LC_ALL=C date -u +%a)}" in
-            lock | "$LOCK_DAY") action=lock ;;
+            lock) action=lock ;;
+            "$LOCK_DAY") action=lock; [ $((week % EVERY_WEEKS)) = 0 ] || action='' off=' (off week)' ;;
             merge | "$MERGE_DAY") action=merge ;;
             *) action='' ;;
           esac
-          echo "action: ${action:-none}"
+          echo "action: ${action:-none}${off:-}"
           echo "action=${action}" >> "$GITHUB_OUTPUT"
 
       - uses: extenda/actions/gcp-secret-manager@v0
@@ -58,15 +75,26 @@ jobs:
           secrets: |
             ORG_TOKEN: github-token
 
+      - name: Create GitHub App token
+        id: app-token
+        if: inputs.approve && steps.gate.outputs.action == 'merge'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.EXTENDA_BOT_APP_ID }}
+          private-key: ${{ secrets.EXTENDA_BOT_PRIVATE_KEY }}
+          permission-pull-requests: write
+
       - name: Train
         if: steps.gate.outputs.action != ''
         env:
           GH_TOKEN: ${{ env.ORG_TOKEN }}
+          BOT_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
           ACTION: ${{ steps.gate.outputs.action }}
           DRY_RUN: ${{ inputs.dry-run }}
           PREFIX: ${{ inputs.dry-run && '[dry run] ' || '' }}
           MERGE_DAY: ${{ inputs.merge-day }}
+          LIFT_EMAIL: devops_team@extenda.se
         run: |
           change() { if [ "$DRY_RUN" = true ]; then echo "Dry run, skipped: $*"; else "$@"; fi; }
           report() { echo "${PREFIX}$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
@@ -79,7 +107,8 @@ jobs:
             report "CE release train: no lift pull request to ${ACTION}."
             exit 0
           fi
-          pr="$(gh pr view "$number" --repo "$REPO" --json headRefOid,title,url)"
+          pr="$(gh pr view "$number" --repo "$REPO" --json headRefOid,title,url,commits)"
+          head="$(jq -r .headRefOid <<< "$pr")"
           title="$(jq -r .title <<< "$pr")"
           version="${title##* }"
           url="$(jq -r .url <<< "$pr")"
@@ -100,7 +129,13 @@ jobs:
           fi
 
           [ -z "$pending" ] || refuse "CE ${version} merge refused, checks still running: ${pending}: ${url}"
+          if [ -n "$BOT_TOKEN" ]; then
+            others="$(jq -r --arg lift "$LIFT_EMAIL" '[.commits[].authors[].email | select(. != $lift)] | unique | join(", ")' <<< "$pr")"
+            [ -z "$others" ] || refuse "CE ${version} merge refused, commits by ${others}: ${url}"
+            GH_TOKEN="$BOT_TOKEN" change gh api "repos/${REPO}/pulls/${number}/reviews" -f event=APPROVE -f commit_id="$head" --silent ||
+              refuse "CE ${version} merge refused, the platform bot could not approve: ${url}"
+          fi
           subject="${title} [sandbox only] (#${number})"
-          change gh pr merge "$number" --repo "$REPO" --squash --match-head-commit "$(jq -r .headRefOid <<< "$pr")" --subject "$subject" ||
+          change gh pr merge "$number" --repo "$REPO" --squash --match-head-commit "$head" --subject "$subject" ||
             refuse "CE ${version} merge refused by GitHub, conflict?: ${url}"
           report "🟢 CE ${version} merged as \"${subject}\", deploying to staging and sandbox: ${url}"
