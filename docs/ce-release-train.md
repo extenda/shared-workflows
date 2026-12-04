@@ -64,17 +64,46 @@ A manual run with `action` ignores the day. It defaults to a dry run, which deci
 with a `[dry run]` prefix but doesn't label or merge. To try the whole train without waiting, run `lock`
 and then `merge` by hand with dry run off.
 
+With `every-weeks: 2` the train locks every second week: in weeks where the count of Mondays since
+1 January 1970 divides by 2, e.g. 4 and 18 December 2026 and 1 January 2027 for a Friday lock. On the
+other lock days it logs `action: none (off week)`. Merge days still run, and merge only what is locked.
+
+With `approve: true` and the two Extenda Platform Bot secrets, the merge first approves the pull request
+as `extenda-platform-bot[bot]`, after the checks passed, pinned to the commit they passed on. The merge
+itself still uses the org token. It refuses a pull request with a commit by anyone other than the lift
+author (`devops_team@extenda.se`). Anyone with push access can set that author email, so this stops a hand
+fix on a lift, not a deliberate attempt.
+
+The bot is not the pull request author, so its approval is expected to count as the required review on a
+protected base branch. This is still to be verified on the first protected repository; if it doesn't
+count, the bot needs the tf-github `allow_auto_merge` bypass. On a repository that requires branches to be
+up to date before merging, GitHub refuses the merge when the base branch moved after the lift pull request
+was opened; the approval doesn't change that.
+
+```yaml
+    with:
+      approve: true
+    secrets:
+      SECRET_AUTH: ${{ secrets.SECRET_AUTH }}
+      EXTENDA_BOT_APP_ID: ${{ secrets.EXTENDA_BOT_APP_ID }}
+      EXTENDA_BOT_PRIVATE_KEY: ${{ secrets.EXTENDA_BOT_PRIVATE_KEY }}
+```
+
 ## Inputs
 
-| Input       | Default | Description                                                |
-|-------------|---------|------------------------------------------------------------|
-| `lock-day`  | `Fri`   | The day (UTC) to lock, `Mon` to `Sun`.                     |
-| `merge-day` | `Tue`   | The day (UTC) to merge, `Mon` to `Sun`.                    |
-| `action`    |         | `lock` or `merge` to run it now. Empty on scheduled runs.  |
-| `dry-run`   | `false` | Decide and report, but change nothing.                     |
+| Input         | Default | Description                                                        |
+|---------------|---------|--------------------------------------------------------------------|
+| `lock-day`    | `Fri`   | The day (UTC) to lock, `Mon` to `Sun`.                             |
+| `merge-day`   | `Tue`   | The day (UTC) to merge, `Mon` to `Sun`.                            |
+| `action`      |         | `lock` or `merge` to run it now. Empty on scheduled runs.          |
+| `dry-run`     | `false` | Decide and report, but change nothing.                             |
+| `every-weeks` | `1`     | Lock only every Nth week. A manual lock ignores it.                |
+| `approve`     | `false` | Approve the pull request as the Extenda Platform Bot before merge. |
 
 ## Secrets
 
-| Secret        | Description                                              |
-|---------------|----------------------------------------------------------|
-| `SECRET_AUTH` | Service account key for Secret Manager (`github-token`). |
+| Secret                    | Description                                                     |
+|---------------------------|-----------------------------------------------------------------|
+| `SECRET_AUTH`             | Service account key for Secret Manager (`github-token`).        |
+| `EXTENDA_BOT_APP_ID`      | Extenda Platform Bot app ID, needed with `approve: true`.       |
+| `EXTENDA_BOT_PRIVATE_KEY` | Extenda Platform Bot private key, needed with `approve: true`.  |
