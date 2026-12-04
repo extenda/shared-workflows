@@ -1,0 +1,196 @@
+name: Java mutation test
+description: Run PIT mutation testing on a Maven project, with no PIT configuration in the POM, and report it in the job summary
+inputs:
+  target-classes:
+    description: The classes to mutate, comma separated globs (PIT targetClasses), e.g. `com.retailsvc.foo.*`.
+    required: true
+  target-tests:
+    description: The tests to run, comma separated globs (PIT targetTests). Defaults to each target-classes glob with a `Test` suffix.
+    required: false
+    default: ''
+  excluded-classes:
+    description: Classes never to mutate, comma separated globs (PIT excludedClasses).
+    required: false
+    default: ''
+  excluded-methods:
+    description: Methods never to mutate, comma separated globs (PIT excludedMethods).
+    required: false
+    default: ''
+  excluded-test-classes:
+    description: Tests never to run, comma separated globs (PIT excludedTestClasses). Set to an empty string to run every test.
+    required: false
+    default: '**.*IT,**.*Pact*Test'
+  avoid-calls-to:
+    description: Packages whose calls are never mutated, comma separated (PIT avoidCallsTo). PIT already skips the common logging packages.
+    required: false
+    default: ''
+  mutators:
+    description: Mutators or mutator groups, comma separated (PIT mutators). Empty means PIT's DEFAULTS.
+    required: false
+    default: ''
+  features:
+    description: PIT features to turn on (`+name`) or off (`-name`), comma separated (PIT features).
+    required: false
+    default: ''
+  threshold:
+    description: The mutation score in percent below which the step fails (PIT mutationThreshold). Empty means 0.
+    required: false
+    default: ''
+  coverage-threshold:
+    description: The line coverage in percent below which the step fails (PIT coverageThreshold). Empty means 0.
+    required: false
+    default: ''
+  threads:
+    description: The number of PIT minion threads (PIT threads).
+    required: false
+    default: '4'
+  timeout-factor:
+    description: The factor on a test's normal run time before a mutant counts as timed out (PIT timeoutFactor).
+    required: false
+    default: ''
+  timeout-constant:
+    description: The milliseconds added to that timeout (PIT timeoutConstant).
+    required: false
+    default: ''
+  jvm-args:
+    description: >-
+      Extra minion JVM arguments, comma separated (PIT jvmArgs). They come on top of surefire's argLine,
+      which PIT reuses, so the Mockito agent and the JaCoCo agent stay.
+    required: false
+    default: ''
+  changed-only:
+    description: >-
+      Mutate only the main classes changed since base-ref, within working-directory and target-classes:
+      `true`, `false`, or `auto`, which is true on every branch except the default branch
+      and on every event except workflow_dispatch and schedule.
+    required: false
+    default: auto
+  base-ref:
+    description: The ref that changed-only compares with. Defaults to `origin/<default branch>`. Needs a checkout with fetch-depth 0.
+    required: false
+    default: ''
+  working-directory:
+    description: The directory of the Maven project (the root POM of a multi-module build).
+    required: false
+    default: .
+  extra-args:
+    description: Further Maven arguments appended as given, e.g. `-Dverbose=true` for any other PIT setting.
+    required: false
+    default: ''
+  artifact-name:
+    description: >-
+      The name of the uploaded HTML report artifact.
+      Defaults to `pit-reports`, suffixed with the working-directory when it isn't `.`.
+    required: false
+    default: ''
+  pitest-version:
+    description: The pitest-maven version. Ignored when the POM declares pitest-maven itself.
+    required: false
+    default: 1.30.2
+  junit5-plugin-version:
+    description: The pitest-junit5-plugin version. Ignored when the POM declares pitest-junit5-plugin itself.
+    required: false
+    default: 1.2.3
+  service-account-key:
+    description: The service account key for extenda/actions/maven.
+    required: true
+outputs:
+  score:
+    description: The mutation score in percent (detected mutants over all mutants).
+    value: ${{ steps.summary.outputs.score }}
+  detected:
+    description: The number of detected mutants, which the score counts (killed, timed out, memory or run error).
+    value: ${{ steps.summary.outputs.detected }}
+  killed:
+    description: The number of mutants with status KILLED only; timed-out and errored mutants count as detected, not killed.
+    value: ${{ steps.summary.outputs.killed }}
+  survived:
+    description: The number of surviving mutants.
+    value: ${{ steps.summary.outputs.survived }}
+  total:
+    description: The number of mutants.
+    value: ${{ steps.summary.outputs.total }}
+  skipped:
+    description: '`true` when changed-only found no changed main classes and PIT did not run.'
+    value: ${{ steps.prepare.outputs.skipped }}
+runs:
+  using: composite
+  steps:
+    - name: Prepare mutation test
+      id: prepare
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        TARGET_CLASSES: ${{ inputs.target-classes }}
+        TARGET_TESTS: ${{ inputs.target-tests }}
+        EXCLUDED_CLASSES: ${{ inputs.excluded-classes }}
+        EXCLUDED_METHODS: ${{ inputs.excluded-methods }}
+        EXCLUDED_TEST_CLASSES: ${{ inputs.excluded-test-classes }}
+        AVOID_CALLS_TO: ${{ inputs.avoid-calls-to }}
+        MUTATORS: ${{ inputs.mutators }}
+        FEATURES: ${{ inputs.features }}
+        THRESHOLD: ${{ inputs.threshold }}
+        COVERAGE_THRESHOLD: ${{ inputs.coverage-threshold }}
+        THREADS: ${{ inputs.threads }}
+        TIMEOUT_FACTOR: ${{ inputs.timeout-factor }}
+        TIMEOUT_CONSTANT: ${{ inputs.timeout-constant }}
+        JVM_ARGS: ${{ inputs.jvm-args }}
+        CHANGED_ONLY: ${{ inputs.changed-only }}
+        BASE_REF: ${{ inputs.base-ref }}
+        EXTRA_ARGS: ${{ inputs.extra-args }}
+        ARTIFACT_NAME: ${{ inputs.artifact-name }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        PITEST_VERSION: ${{ inputs.pitest-version }}
+        JUNIT5_PLUGIN_VERSION: ${{ inputs.junit5-plugin-version }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        REF_NAME: ${{ github.ref_name }}
+        EVENT_NAME: ${{ github.event_name }}
+      run: bash "$GITHUB_ACTION_PATH/prepare.sh"
+
+    - name: Fetch the PIT JUnit 5 plugin
+      if: steps.prepare.outputs.skipped != 'true' && steps.prepare.outputs.junit5 == 'true'
+      uses: extenda/actions/maven@v0
+      with:
+        working-directory: ${{ inputs.working-directory }}
+        service-account-key: ${{ inputs.service-account-key }}
+        args: >-
+          -N
+          -q
+          dependency:copy
+          -Dartifact=org.pitest:pitest-junit5-plugin:${{ inputs.junit5-plugin-version }}
+          -DoutputDirectory=${{ runner.temp }}/pitest
+
+    # args holds literal double quotes around each -D value; see the note on add() in prepare.sh.
+    - name: Run mutation test
+      id: run
+      if: steps.prepare.outputs.skipped != 'true'
+      uses: extenda/actions/maven@v0
+      with:
+        working-directory: ${{ inputs.working-directory }}
+        service-account-key: ${{ inputs.service-account-key }}
+        args: ${{ steps.prepare.outputs.args }}
+
+    - name: Mutation test summary
+      id: summary
+      if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        MODE: ${{ steps.prepare.outputs.mode }}
+        THRESHOLD: ${{ steps.prepare.outputs.threshold }}
+        OUTCOME: ${{ steps.run.outcome }}
+      run: >-
+        python3 "$GITHUB_ACTION_PATH/mutation.py" summary
+        --reports .
+        --mode "$MODE"
+        --threshold "$THRESHOLD"
+        --outcome "$OUTCOME"
+
+    - name: Upload PIT report
+      if: ${{ !cancelled() && steps.prepare.outputs.skipped != 'true' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.prepare.outputs.artifact }}
+        path: ${{ inputs.working-directory }}/**/target/pit-reports/
+        if-no-files-found: ignore
+        retention-days: 7
