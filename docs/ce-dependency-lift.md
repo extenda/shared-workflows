@@ -52,8 +52,8 @@ jobs:
     secrets: inherit
 ```
 
-To promote every lift to production a week after sandbox with
-[`ce-promote-production.yml`](ce-promote-production.md), set `production-label: production`. Only
+To promote every lift to production a week after sandbox with the
+[production promotion](ce-promote-production.md), set `production-label: production`. Only
 `label` is used to find, lock and close lift pull requests; `production-label` is just added to the new one.
 
 To lift a plugin that has no Docker image, set the property and POM, turn off the `Dockerfile` update,

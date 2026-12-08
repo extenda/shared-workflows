@@ -2,28 +2,17 @@ name: Checkout Engine production promotion
 on:
   workflow_call:
     inputs:
+      sha:
+        description: The commit to deploy. The image tag is the same sha.
+        required: true
+        type: string
       services:
         description: A JSON array of the production service definitions, e.g. ["nodes/checkout-api/cloud-deploy-se.yaml"]. Each deploys in its own job.
         required: true
         type: string
       image:
-        description: The image without tag, e.g. eu.gcr.io/extenda/my-checkout-engine. The tag is the promoted merge commit sha.
+        description: The image without tag, e.g. eu.gcr.io/extenda/my-checkout-engine. The tag is the sha input.
         required: true
-        type: string
-      label:
-        description: Only merged pull requests with this label are promoted.
-        required: false
-        default: production
-        type: string
-      min-age-days:
-        description: Days a merged pull request must have been on sandbox before it is promoted.
-        required: false
-        default: 6
-        type: number
-      deploy-workflow:
-        description: The workflow file that deploys every release to sandbox. Its runs must be named "deploy <sha>".
-        required: false
-        default: deploy.yaml
         type: string
       max-parallel:
         description: How many services deploy at the same time.
@@ -35,11 +24,6 @@ on:
         required: false
         default: ""
         type: string
-      freeze-periods:
-        description: Periods when nothing is deployed to production, one per line as "YYYY-MM-DD YYYY-MM-DD", the first and last frozen day in Europe/Stockholm. Empty means no freeze.
-        required: false
-        default: ""
-        type: string
     secrets:
       SECRET_AUTH:
         required: true
@@ -47,96 +31,7 @@ on:
         required: true
 
 jobs:
-  select:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-      actions: read
-      deployments: read
-    outputs:
-      sha: ${{ steps.select.outputs.sha }}
-      release: ${{ steps.select.outputs.release }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Select the release
-        id: select
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
-          LABEL: ${{ inputs.label }}
-          MIN_AGE_DAYS: ${{ inputs.min-age-days }}
-          DEPLOY_WORKFLOW: ${{ inputs.deploy-workflow }}
-          FREEZE_PERIODS: ${{ inputs.freeze-periods }}
-        run: |
-          today="$(TZ=Europe/Stockholm date +%F)"
-          frozen=
-          while IFS= read -r line; do
-            read -r period <<< "${line%$'\r'}"
-            [ -n "$period" ] || continue
-            if [[ ! "$period" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2})\ ([0-9]{4}-[0-9]{2}-[0-9]{2})$ ]] || [[ "${BASH_REMATCH[1]}" > "${BASH_REMATCH[2]}" ]]; then
-              echo "::error::Freeze period \"$period\" is not \"YYYY-MM-DD YYYY-MM-DD\" with the first day on or before the last. Nothing is deployed."
-              exit 1
-            fi
-            if [[ ! "$today" < "${BASH_REMATCH[1]}" && ! "$today" > "${BASH_REMATCH[2]}" ]]; then
-              frozen="${frozen:-Production is frozen from ${BASH_REMATCH[1]} to ${BASH_REMATCH[2]}. Nothing is deployed.}"
-            fi
-          done <<< "$FREEZE_PERIODS"
-          if [ -n "$frozen" ]; then
-            echo "::notice::$frozen"
-            exit 0
-          fi
-
-          cutoff="$(date -u -d "$MIN_AGE_DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)"
-          pr="$(gh pr list --repo "$REPO" --label "$LABEL" --state merged --json number,title,url,mergedAt,mergeCommit \
-            | jq -c --arg cutoff "$cutoff" '[.[] | select(.mergedAt <= $cutoff)] | max_by(.mergedAt) // empty')"
-          if [ -z "$pr" ]; then
-            echo "::notice::No pull request with the $LABEL label has been on sandbox for $MIN_AGE_DAYS days. Nothing to promote."
-            exit 0
-          fi
-          sha="$(jq -r .mergeCommit.oid <<< "$pr")"
-          title="$(jq -r .title <<< "$pr")"
-          url="$(jq -r .url <<< "$pr")"
-
-          deployed="$(gh api "repos/$REPO/deployments?environment=production&per_page=1" --jq '.[0].sha // empty')"
-          if [ -n "$deployed" ]; then
-            status="$(gh api "repos/$REPO/compare/$deployed...$sha" --jq .status)"
-            case "$status" in
-              identical)
-                echo "::notice::Already in production: $title $url"
-                exit 0 ;;
-              behind)
-                echo "::notice::Older than production (${deployed:0:7}), not promoting: $title $url"
-                exit 0 ;;
-            esac
-          fi
-
-          found="$(gh run list --repo "$REPO" --workflow "$DEPLOY_WORKFLOW" --status success --limit 100 --json displayTitle,url,updatedAt \
-            --jq "first(.[] | select(.displayTitle == \"deploy $sha\")) | [.url, .updatedAt] | @tsv")"
-          read -r run finished <<< "$found"
-          if [ -z "$run" ]; then
-            echo "::error::No green sandbox deploy for ${sha:0:7} in $DEPLOY_WORKFLOW, not promoting: $title $url"
-            exit 1
-          fi
-          if [[ "$finished" > "$cutoff" ]]; then
-            echo "::notice::Not yet $MIN_AGE_DAYS days on sandbox, its sandbox deploy finished $finished: $title $url"
-            exit 0
-          fi
-
-          if [ "$EVENT" = schedule ]; then
-            echo "sha=$sha" >> "$GITHUB_OUTPUT"
-            echo "release=$title (${sha:0:7}) $url" >> "$GITHUB_OUTPUT"
-            echo "Promoting to production: $title (${sha:0:7}) $url, sandbox run $run" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "Dry run. The schedule would promote to production: $title (${sha:0:7}) $url, sandbox run $run" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
   deploy:
-    needs: select
-    if: needs.select.outputs.sha != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -150,18 +45,18 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.select.outputs.sha }}
+          ref: ${{ inputs.sha }}
 
       - name: Deploy ${{ matrix.service }}
         uses: extenda/actions/cloud-deploy@v0
         with:
           secrets-account-key: ${{ secrets.SECRET_AUTH }}
           service-account-key: ${{ secrets.GCLOUD_AUTH_PROD }}
-          image: ${{ inputs.image }}:${{ needs.select.outputs.sha }}
+          image: ${{ inputs.image }}:${{ inputs.sha }}
           service-definition: ${{ matrix.service }}
 
   record:
-    needs: [select, deploy]
+    needs: deploy
     runs-on: ubuntu-latest
     permissions:
       deployments: write
@@ -173,7 +68,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          SHA: ${{ needs.select.outputs.sha }}
+          SHA: ${{ inputs.sha }}
         run: |
           id="$(gh api "repos/$REPO/deployments" -f ref="$SHA" -f environment=production -F auto_merge=false -F "required_contexts[]" --jq .id)"
           gh api "repos/$REPO/deployments/$id/statuses" -f state=success --silent
@@ -182,6 +77,6 @@ jobs:
         if: inputs.slack-channel != ''
         uses: extenda/actions/slack-notify@v0
         with:
-          text: "Promoted to production: ${{ needs.select.outputs.release }}"
+          text: "Promoted to production: ${{ github.server_url }}/${{ github.repository }}/commit/${{ inputs.sha }}"
           service-account-key: ${{ secrets.SECRET_AUTH }}
           channel: ${{ inputs.slack-channel }}
