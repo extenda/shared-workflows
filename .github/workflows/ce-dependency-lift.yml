@@ -34,6 +34,11 @@ on:
         required: false
         default: std-lift
         type: string
+      production-label:
+        description: A second label for the new pull request, e.g. production for ce-promote-production.yml. Leave empty to skip.
+        required: false
+        default: ""
+        type: string
       slack-channel:
         description: A Slack channel to notify when the pull request is created. Leave empty to skip.
         required: false
@@ -174,7 +179,9 @@ jobs:
           committer: Extenda-DevOps-Bot <devops_team@extenda.se>
           branch: ${{ steps.branch.outputs.name }}
           base: ${{ inputs.base }}
-          labels: ${{ inputs.label }}
+          labels: |
+            ${{ inputs.label }}
+            ${{ inputs.production-label }}
 
       - name: Close older lift pull requests
         if: steps.cpr.outputs.pull-request-number != ''

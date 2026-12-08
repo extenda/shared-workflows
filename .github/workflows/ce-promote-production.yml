@@ -1,0 +1,82 @@
+name: Checkout Engine production promotion
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: The commit to deploy. The image tag is the same sha.
+        required: true
+        type: string
+      services:
+        description: A JSON array of the production service definitions, e.g. ["nodes/checkout-api/cloud-deploy-se.yaml"]. Each deploys in its own job.
+        required: true
+        type: string
+      image:
+        description: The image without tag, e.g. eu.gcr.io/extenda/my-checkout-engine. The tag is the sha input.
+        required: true
+        type: string
+      max-parallel:
+        description: How many services deploy at the same time.
+        required: false
+        default: 2
+        type: number
+      slack-channel:
+        description: A Slack channel to tell when a release is promoted. Leave empty to skip.
+        required: false
+        default: ""
+        type: string
+    secrets:
+      SECRET_AUTH:
+        required: true
+      GCLOUD_AUTH_PROD:
+        required: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    concurrency: production-deploy-${{ matrix.service }}
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ inputs.max-parallel }}
+      matrix:
+        service: ${{ fromJSON(inputs.services) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.sha }}
+
+      - name: Deploy ${{ matrix.service }}
+        uses: extenda/actions/cloud-deploy@v0
+        with:
+          secrets-account-key: ${{ secrets.SECRET_AUTH }}
+          service-account-key: ${{ secrets.GCLOUD_AUTH_PROD }}
+          image: ${{ inputs.image }}:${{ inputs.sha }}
+          service-definition: ${{ matrix.service }}
+
+  record:
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      deployments: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Record the production deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          id="$(gh api "repos/$REPO/deployments" -f ref="$SHA" -f environment=production -F auto_merge=false -F "required_contexts[]" --jq .id)"
+          gh api "repos/$REPO/deployments/$id/statuses" -f state=success --silent
+
+      - name: Notify Slack
+        if: inputs.slack-channel != ''
+        uses: extenda/actions/slack-notify@v0
+        with:
+          text: "Promoted to production: ${{ github.server_url }}/${{ github.repository }}/commit/${{ inputs.sha }}"
+          service-account-key: ${{ secrets.SECRET_AUTH }}
+          channel: ${{ inputs.slack-channel }}

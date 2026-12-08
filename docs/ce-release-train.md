@@ -16,6 +16,8 @@ The merge uses the org token (Secret Manager key `github-token`), so the push to
 the repository's commit, release and deploy workflows. The deploy workflow must skip production when the
 commit message contains `[sandbox only]`; don't use the train in a repository that doesn't.
 
+To take a merged lift on to production a week later, see [production promotion](ce-promote-production.md).
+
 While a pull request is locked, `ce-dependency-lift` skips automatic lifts with a notice. A manual lift
 (Run workflow) still runs: it replaces the locked pull request and moves the label to the new one.
 A lift skipped during a lock is not caught up; the repository stays on the merged version until the
