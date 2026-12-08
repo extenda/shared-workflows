@@ -8,7 +8,8 @@ The workflow:
 
 1. Sets a Maven property to the new version with `versions:set-property`.
 2. Optionally updates the `checkout-engine:vX.Y.Z` image tag in the `Dockerfile`.
-3. Opens a GPG-signed pull request on `chore/update-<dependency-name>-version-<X-Y-Z>` with the given label.
+3. Opens a GPG-signed pull request on `chore/update-<dependency-name>-version-<X-Y-Z>` with the given label,
+   and `production-label` when set.
 4. Closes every other open pull request with the same label, and deletes their branches.
 5. Optionally posts the pull request link to a Slack channel.
 
@@ -51,6 +52,10 @@ jobs:
     secrets: inherit
 ```
 
+To promote every lift to production a week after sandbox with
+[`ce-promote-production.yml`](ce-promote-production.md), set `production-label: production`. Only
+`label` is used to find, lock and close lift pull requests; `production-label` is just added to the new one.
+
 To lift a plugin that has no Docker image, set the property and POM, turn off the `Dockerfile` update,
 and give it its own name and label so the two lifts don't close each other's pull requests:
 
@@ -74,6 +79,7 @@ and give it its own name and label so the two lifts don't close each other's pul
 | `update-dockerfile-tag` | `true`                        | Also update the `checkout-engine:vX.Y.Z` image tag in the `Dockerfile`.             |
 | `dependency-name`       | `CE`                          | The name used in the pull request title and branch.                                 |
 | `label`                 | `std-lift`                    | The pull request label. Older open pull requests with this label are closed.        |
+| `production-label`      |                               | A second label for the new pull request, e.g. `production`. Empty adds none.        |
 | `slack-channel`         |                               | A Slack channel to notify when the pull request is created. Empty skips the step.   |
 | `base`                  | `master`                      | The branch to lift and open the pull request against.                              |
 
