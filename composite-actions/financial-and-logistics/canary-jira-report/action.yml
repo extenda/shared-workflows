@@ -6,6 +6,8 @@ description: |
   Only issues that carry the agent label are touched.
   Must run after actions/checkout and after gcloud is authenticated as the prod deploy
   service account (its ID token with audience "platform" reads platform-api).
+  Under workload identity the job needs `id-token: write`: the GitHub OIDC token behind the
+  gcloud credential is refreshed before every read, so canaries longer than an hour still read.
 
 inputs:
   service:

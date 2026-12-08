@@ -30,6 +30,9 @@ row() {
 
 # Runs one case in a subshell. Responses are "<http status> <body>" lines, served in order;
 # the last one repeats. Sets OUTPUT, EXIT_CODE, CALLS (Jira and platform calls) and SLEEPS.
+# With REAL_PLATFORM=true the script's own platform_get_canary and platform_token run against
+# a stub gcloud (mint number N fails when GCLOUD_FAIL_FROM <= N < GCLOUD_FAIL_UNTIL) and a
+# stub curl that serves the responses.
 run_case() {
   local case_dir="$WORK_DIR/case-$RANDOM$RANDOM"
   mkdir -p "$case_dir"
@@ -38,6 +41,7 @@ run_case() {
   echo 1000000 > "$case_dir/clock"
   : > "$case_dir/calls"
   : > "$case_dir/sleeps"
+  echo 0 > "$case_dir/mints"
 
   OUTPUT=$(
     export CASE_DIR="$case_dir"
@@ -47,11 +51,24 @@ run_case() {
     export RELEASE_TAG=v1.2.3 JIRA_USERNAME=bot JIRA_PASSWORD=secret
     export DEPLOYED_AT=$((1000000 - 60)) GITHUB_OUTPUT='' GITHUB_STEP_SUMMARY=''
     export TIMEOUT_MINUTES=60 POLL_SECONDS=120 REGISTER_GRACE_MINUTES=10
+    unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN
+    unset CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE GOOGLE_APPLICATION_CREDENTIALS
     for assignment in ${ENV_OVERRIDES[@]+"${ENV_OVERRIDES[@]}"}; do
       export "${assignment?}"
     done
     # shellcheck source=canary-jira-report.sh
     source "$SCRIPT"
+
+    next_response() {
+      local index line count
+      index=$(cat "$CASE_DIR/index")
+      count=$(wc -l < "$CASE_DIR/responses")
+      [ "$index" -lt "$count" ] || index=$((count - 1))
+      line=$(sed -n "$((index + 1))p" "$CASE_DIR/responses")
+      echo $((index + 1)) > "$CASE_DIR/index"
+      echo "platform GET" >> "$CASE_DIR/calls"
+      printf '%s' "$line"
+    }
 
     now() { cat "$CASE_DIR/clock"; }
     sleep_for() {
@@ -60,16 +77,21 @@ run_case() {
     }
     github_commit_pulls() { printf '%s' "$PULLS"; }
     commit_message() { printf '%s' "$MESSAGE"; }
-    platform_get_canary() {
-      local index line count
-      index=$(cat "$CASE_DIR/index")
-      count=$(wc -l < "$CASE_DIR/responses")
-      [ "$index" -lt "$count" ] || index=$((count - 1))
-      line=$(sed -n "$((index + 1))p" "$CASE_DIR/responses")
-      echo $((index + 1)) > "$CASE_DIR/index"
-      echo "platform GET" >> "$CASE_DIR/calls"
-      printf '%s\n%s\n' "${line%% *}" "${line#* }"
-    }
+    if [ "$REAL_PLATFORM" = "true" ]; then
+      export PATH="$STUB_DIR:$PATH" MINTS_FILE="$CASE_DIR/mints" GCLOUD_FAIL_FROM GCLOUD_FAIL_UNTIL
+      export CLOUDSDK_CORE_ACCOUNT=ci-cd@p.iam.gserviceaccount.com
+      curl() {
+        local line
+        line=$(next_response)
+        printf '%s\n%s' "${line#* }" "${line%% *}"
+      }
+    else
+      platform_get_canary() {
+        local line
+        line=$(next_response)
+        printf '%s\n%s\n' "${line%% *}" "${line#* }"
+      }
+    fi
     jira_get_labels() {
       echo "jira GET $1" >> "$CASE_DIR/calls"
       [ "$LABELS_FAIL" = "true" ] && return 1
@@ -84,6 +106,7 @@ run_case() {
   CALLS=$(grep -v '^platform GET' "$case_dir/calls")
   PLATFORM_CALLS=$(grep -c '^platform GET' "$case_dir/calls")
   SLEEPS=$(wc -l < "$case_dir/sleeps" | tr -d ' ')
+  MINTS=$(cat "$case_dir/mints")
 }
 
 reset_case() {
@@ -93,6 +116,9 @@ reset_case() {
   LABELS=$'agent-smoke\nAgentReadyToMerge'
   LABELS_FAIL=false
   ENV_OVERRIDES=()
+  REAL_PLATFORM=false
+  GCLOUD_FAIL_FROM=0
+  GCLOUD_FAIL_UNTIL=0
 }
 
 check() {
@@ -102,7 +128,7 @@ check() {
     passed=$((passed + 1))
   else
     echo "FAIL  $name ($condition)"
-    echo "      exit=$EXIT_CODE sleeps=$SLEEPS platform_calls=$PLATFORM_CALLS"
+    echo "      exit=$EXIT_CODE sleeps=$SLEEPS platform_calls=$PLATFORM_CALLS mints=${MINTS:-0}"
     echo "      ${OUTPUT//$'\n'/$'\n'      }"
     echo "      calls: ${CALLS//$'\n'/$'\n'      calls: }"
     failed=$((failed + 1))
@@ -111,6 +137,30 @@ check() {
 
 has_output() { grep -qxF "$1" <<< "$OUTPUT"; }
 has_call() { grep -qF "$1" <<< "$CALLS"; }
+
+STUB_DIR="$WORK_DIR/stub-bin"
+mkdir -p "$STUB_DIR"
+cat > "$STUB_DIR/gcloud" <<'STUB'
+#!/usr/bin/env bash
+# Workload identity stub: only an impersonated mint succeeds. With MINTS_FILE set, mint number
+# N fails when GCLOUD_FAIL_FROM <= N < GCLOUD_FAIL_UNTIL, like an expired subject token.
+echo "token-env=${CLOUDSDK_AUTH_ACCESS_TOKEN:-unset} args=$*" >> "${GCLOUD_LOG:-/dev/null}"
+case "$*" in
+  *--impersonate-service-account=ci-cd@p.iam.gserviceaccount.com*)
+    if [ -n "${MINTS_FILE:-}" ]; then
+      n=$(($(cat "$MINTS_FILE") + 1))
+      echo "$n" > "$MINTS_FILE"
+      if [ "${GCLOUD_FAIL_FROM:-0}" -gt 0 ] && [ "$n" -ge "$GCLOUD_FAIL_FROM" ] && [ "$n" -lt "${GCLOUD_FAIL_UNTIL:-0}" ]; then
+        echo "ERROR: (gcloud.auth.print-identity-token) the subject token has expired" >&2
+        exit 1
+      fi
+    fi
+    echo minted-token
+    ;;
+  *) echo "ERROR: Invalid account type for --audiences" >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$STUB_DIR/gcloud"
 
 # --- issue key resolution ---
 
@@ -229,9 +279,10 @@ run_case
 check 'older row past the grace: not_registered' 'has_output "outcome=not_registered"'
 
 reset_case
-RESPONSES=("200 $(row "$OURS" in_progress)" "200 $(row "$NEWER" in_progress "$OURS")")
+RESPONSES=("200 $(row "$OURS" in_progress)" "200 $(row "$NEWER" in_progress "$OURS" 2026-11-26T11:00:00Z)")
+ENV_OVERRIDES=("DEPLOYED_AT=$(jq -rn '"2026-11-26T10:00:00Z" | fromdateiso8601')")
 run_case
-check 'newer revision on top of ours: superseded' 'has_output "outcome=superseded" && has_call "[{\"add\":\"AgentStuck\"}]"'
+check 'newer canary started from ours: live' 'has_output "outcome=live" && has_call AgentLive && ! has_call AgentStuck'
 
 reset_case
 RESPONSES=("200 $(row "$NEWER" in_progress "$PREVIOUS" 2026-11-26T11:00:00Z)")
@@ -242,7 +293,24 @@ check 'newer row started after the deploy: superseded' 'has_output "outcome=supe
 reset_case
 RESPONSES=('403 {"message":"forbidden"}')
 run_case
-check '403: unreadable, AgentStuck, step fails' 'has_output "outcome=unreadable" && has_call "[{\"add\":\"AgentStuck\"}]" && [ "$EXIT_CODE" -ne 0 ]'
+check '403 on the first read: unreadable, AgentStuck, step fails' 'has_output "outcome=unreadable" && has_call "[{\"add\":\"AgentStuck\"}]" && [ "$EXIT_CODE" -ne 0 ]'
+check '403 on the first read: no retry' '[ "$PLATFORM_CALLS" -eq 1 ]'
+
+reset_case
+RESPONSES=('no_token ')
+run_case
+check 'no token on the first read: unreadable at once' 'has_output "outcome=unreadable" && [ "$PLATFORM_CALLS" -eq 1 ] && [ "$EXIT_CODE" -ne 0 ]'
+
+reset_case
+RESPONSES=("200 $(row "$OURS" in_progress)" '401 {"message":"unauthorized"}' 'no_token ' "200 $(row "$OURS" in_progress)" "200 $(row "$OURS" completed)")
+run_case
+check '401 and no token after a good read: retried, live' 'has_output "outcome=live" && [ "$PLATFORM_CALLS" -eq 5 ] && [ "$EXIT_CODE" -eq 0 ]'
+
+reset_case
+RESPONSES=("200 $(row "$OURS" in_progress)" '401 {"message":"unauthorized"}')
+ENV_OVERRIDES=('TIMEOUT_MINUTES=30' 'POLL_SECONDS=300')
+run_case
+check '401 until the deadline after a good read: unreadable, step fails' 'has_output "outcome=unreadable" && [ "$SLEEPS" -eq 6 ] && [ "$EXIT_CODE" -ne 0 ]'
 
 reset_case
 RESPONSES=('503 upstream' '000 ' "200 $(row "$OURS" completed)")
@@ -255,6 +323,23 @@ ENV_OVERRIDES=('TIMEOUT_MINUTES=30' 'POLL_SECONDS=300')
 run_case
 check 'in_progress forever: timeout' 'has_output "outcome=timeout" && has_call "[{\"add\":\"AgentStuck\"}]" && [ "$EXIT_CODE" -eq 0 ]'
 check 'in_progress forever: stops at the timeout' '[ "$SLEEPS" -eq 6 ]'
+
+reset_case
+REAL_PLATFORM=true
+GCLOUD_FAIL_FROM=3
+GCLOUD_FAIL_UNTIL=5
+RESPONSES=("200 $(row "$OURS" in_progress)" "200 $(row "$OURS" in_progress)" "200 $(row "$OURS" completed)")
+run_case
+check 'mints fail mid-canary: polling continues, live' 'has_output "outcome=live" && [ "$EXIT_CODE" -eq 0 ] && [ "$MINTS" -eq 5 ] && [ "$PLATFORM_CALLS" -eq 3 ]'
+
+reset_case
+REAL_PLATFORM=true
+GCLOUD_FAIL_FROM=2
+GCLOUD_FAIL_UNTIL=999
+RESPONSES=("200 $(row "$OURS" in_progress)")
+ENV_OVERRIDES=('TIMEOUT_MINUTES=30' 'POLL_SECONDS=300')
+run_case
+check 'mints fail for good after a good read: unreadable at the deadline' 'has_output "outcome=unreadable" && [ "$SLEEPS" -eq 6 ] && [ "$PLATFORM_CALLS" -eq 1 ] && [ "$EXIT_CODE" -ne 0 ]'
 
 reset_case
 ENV_OVERRIDES=('CANARY_CONFIGURED=false')
@@ -278,17 +363,6 @@ check 'dry run: prints the label update' 'grep -qF "\"labels\":[{\"add\":\"Agent
 
 # --- platform ID token ---
 
-STUB_DIR="$WORK_DIR/stub-bin"
-mkdir -p "$STUB_DIR"
-cat > "$STUB_DIR/gcloud" <<'STUB'
-#!/usr/bin/env bash
-echo "token-env=${CLOUDSDK_AUTH_ACCESS_TOKEN:-unset} args=$*" >> "$GCLOUD_LOG"
-case "$*" in
-  *--impersonate-service-account=ci-cd@p.iam.gserviceaccount.com*) echo minted-token ;;
-  *) echo "ERROR: Invalid account type for --audiences" >&2; exit 1 ;;
-esac
-STUB
-chmod +x "$STUB_DIR/gcloud"
 GCLOUD_LOG="$WORK_DIR/gcloud.log"
 : > "$GCLOUD_LOG"
 TOKEN=$(
@@ -301,6 +375,61 @@ OUTPUT="$(cat "$GCLOUD_LOG")" CALLS='' EXIT_CODE=0 SLEEPS=0 PLATFORM_CALLS=0
 check 'id token: impersonates under workload identity' '[ "$TOKEN" = minted-token ]'
 check 'id token: never passes the exported access token' '! grep -q "token-env=exported" <<< "$OUTPUT"'
 check 'id token: impersonates the active account' 'grep -qF -- "--impersonate-service-account=ci-cd@p.iam.gserviceaccount.com --include-email" <<< "$OUTPUT"'
+
+# --- workload identity subject token refresh ---
+
+WIF_DIR="$WORK_DIR/wif"
+mkdir -p "$WIF_DIR"
+printf 'stale-jwt' > "$WIF_DIR/oidc"
+jq -n --arg f "$WIF_DIR/oidc" '{type: "external_account",
+  audience: "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/gh",
+  credential_source: {file: $f}}' > "$WIF_DIR/config.json"
+REFRESH=$(
+  export CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="$WIF_DIR/config.json"
+  export ACTIONS_ID_TOKEN_REQUEST_URL='https://token.actions/req?api-version=2.0' ACTIONS_ID_TOKEN_REQUEST_TOKEN=req-token
+  # shellcheck source=canary-jira-report.sh
+  source "$SCRIPT"
+  curl() {
+    local arg
+    for arg in "$@"; do
+      case "$arg" in
+        (/dev/fd/* | /proc/*) echo "curl config: $(cat "$arg")" ;;
+        (*) echo "curl arg: $arg" ;;
+      esac
+    done >> "$WIF_DIR/curl.log"
+    echo '{"value": "fresh-jwt"}'
+  }
+  refresh_subject_token && echo refreshed
+)
+OUTPUT="$REFRESH" CALLS="$(cat "$WIF_DIR/curl.log")" EXIT_CODE=0 SLEEPS=0 PLATFORM_CALLS=0
+check 'refresh: writes a fresh OIDC token to the credential source file' '[ "$OUTPUT" = refreshed ] && [ "$(cat "$WIF_DIR/oidc")" = fresh-jwt ]'
+check 'refresh: asks for the provider audience' 'has_call "audience=https://iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/gh"'
+check 'refresh: authenticates with the request token' 'has_call "Authorization: bearer req-token"'
+
+: > "$WIF_DIR/curl.log"
+jq -n '{type: "service_account", project_id: "p"}' > "$WIF_DIR/key.json"
+REFRESH=$(
+  export CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="$WIF_DIR/key.json"
+  export ACTIONS_ID_TOKEN_REQUEST_URL='https://token.actions/req?api-version=2.0' ACTIONS_ID_TOKEN_REQUEST_TOKEN=req-token
+  # shellcheck source=canary-jira-report.sh
+  source "$SCRIPT"
+  curl() { echo called >> "$WIF_DIR/curl.log"; }
+  refresh_subject_token && echo skipped
+)
+OUTPUT="$REFRESH" CALLS="$(cat "$WIF_DIR/curl.log")"
+check 'refresh: no-op for a JSON key' '[ "$OUTPUT" = skipped ] && [ -z "$CALLS" ]'
+
+printf 'stale-jwt' > "$WIF_DIR/oidc"
+REFRESH=$(
+  export CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE="$WIF_DIR/config.json"
+  export ACTIONS_ID_TOKEN_REQUEST_URL='https://token.actions/req?api-version=2.0' ACTIONS_ID_TOKEN_REQUEST_TOKEN=req-token
+  # shellcheck source=canary-jira-report.sh
+  source "$SCRIPT"
+  curl() { return 22; }
+  refresh_subject_token 2>&1 || echo failed
+)
+OUTPUT="$REFRESH"
+check 'refresh: a failed request keeps the old token and warns' 'grep -q "^failed$" <<< "$OUTPUT" && grep -qF "::warning::" <<< "$OUTPUT" && [ "$(cat "$WIF_DIR/oidc")" = stale-jwt ]'
 
 # --- comment text ---
 
@@ -315,6 +444,15 @@ OUTPUT="$COMMENT"
 check 'comment: rollback names the Slack channel' 'grep -qF "Rollback reason: see the canary thread in #clan-financial-and-logistics-failed-builds" <<< "$OUTPUT"'
 check 'comment: links the commit and the run' 'grep -qF "Commit: https://github.com/extenda/hiiretail-supplier-return-api/commit/0123456789abcdef" <<< "$OUTPUT" && grep -qF "Deploy run: https://run" <<< "$OUTPUT"'
 check 'comment: no mentions' '! grep -qE "\[~|@" <<< "$OUTPUT"'
+
+COMMENT=$(
+  export SERVICE=supplier-return-api PROJECT=logistics-prod-92cd REVISION="$OURS"
+  # shellcheck source=canary-jira-report.sh
+  source "$SCRIPT"
+  comment_text live "$(row "$NEWER" in_progress "$OURS" 2026-11-26T11:00:00Z)"
+)
+OUTPUT="$COMMENT"
+check 'comment: live through the next canary names it' 'grep -qF "Confirmed by the next canary: $NEWER started from $OURS at 2026-11-26T11:00:00Z" <<< "$OUTPUT" && ! grep -qF "Canary: status" <<< "$OUTPUT"'
 
 echo
 echo "$passed passed, $failed failed"

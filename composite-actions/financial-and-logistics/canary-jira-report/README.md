@@ -10,19 +10,22 @@ the result to the Jira issue of the deployed commit. Used by the reusable workfl
 2. Reads the issue's labels. Issues without `agent-label` (default `agent-smoke`) are skipped.
 3. Reads `GET https://platform-api.retailsvc.com/canary/automatic/{service}` every `poll-seconds`
    with an ID token (audience `platform`) of the authenticated deploy service account, until the
-   row for `revision` reaches a terminal state or `timeout-minutes` passes.
+   row for `revision` reaches a terminal state or `timeout-minutes` passes. Under workload
+   identity the GitHub OIDC token behind the gcloud credential is refreshed before every read,
+   so canaries longer than an hour still read. After a good read, a refused read or a failed
+   token mint is retried until `timeout-minutes`.
 4. Posts a comment and updates labels:
 
 | Outcome | When | Labels |
 |---|---|---|
-| `live` | canary `completed` (100% traffic) | add `AgentLive`, remove `AgentReadyToMerge` |
+| `live` | canary `completed` (100% traffic), or the next canary started from `revision` | add `AgentLive`, remove `AgentReadyToMerge` |
 | `live_no_canary` | `traffic.canary` is not set; the deploy served 100% | add `AgentLive`, remove `AgentReadyToMerge` |
 | `rolled_back` | canary `rolled_back` (or `failed`) | add `AgentStuck` |
 | `cancelled` | canary `cancelled` (manual traffic change or a newer deploy) | add `AgentStuck` |
-| `superseded` | a newer revision's canary replaced this one | add `AgentStuck` |
+| `superseded` | a newer revision's canary, not started from `revision`, replaced this one | add `AgentStuck` |
 | `not_registered` | no row for `revision` after `register-grace-minutes` | add `AgentStuck` |
 | `timeout` | still `in_progress` after `timeout-minutes` | add `AgentStuck` |
-| `unreadable` | platform-api answered 401/403; the step fails | add `AgentStuck` |
+| `unreadable` | platform-api refused the first read (401/403 or no ID token), or kept refusing until `timeout-minutes`; the step fails | add `AgentStuck` |
 | `skipped` | no issue key, or the issue lacks `agent-label` | none |
 
 The comment mentions no one. Jira rules that react to `AgentStuck` decide who is notified.

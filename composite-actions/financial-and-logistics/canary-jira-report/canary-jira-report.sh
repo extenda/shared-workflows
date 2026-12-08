@@ -3,14 +3,17 @@
 # then writes the result to the Jira issue named by the deployed commit.
 #
 # Outcomes:
-#   live            canary completed (100% traffic) -> AgentLive, AgentReadyToMerge removed
+#   live            canary completed (100% traffic), or the next canary started from this
+#                   revision -> AgentLive, AgentReadyToMerge removed
 #   live_no_canary  the service has no traffic.canary -> AgentLive (the deploy served 100%)
 #   rolled_back     the platform rolled back on an ERROR log line -> AgentStuck
 #   cancelled       a manual traffic change or a newer deploy ended it -> AgentStuck
-#   superseded      a newer revision replaced this canary -> AgentStuck
+#   superseded      a newer revision that did not start from this one replaced its canary
+#                   -> AgentStuck
 #   not_registered  no canary row for this revision after the grace period -> AgentStuck
 #   timeout         no terminal state before the timeout -> AgentStuck
-#   unreadable      platform-api refused the read (401/403) -> AgentStuck, step fails
+#   unreadable      platform-api refused the first read (401/403, or no ID token), or kept
+#                   refusing until the timeout -> AgentStuck, step fails
 #   skipped         no issue key, or the issue lacks the agent label -> no Jira write
 #
 # Configuration (environment):
@@ -153,10 +156,35 @@ jira_labels() {
     "${JIRA_BASE_URL}/rest/api/2/issue/$1?notifyUsers=false"
 }
 
+# Under workload identity, setup-gcloud writes one GitHub OIDC token to the credential
+# config's credential_source.file and never rewrites it in this job. That token expires within
+# minutes, so once gcloud's cached federated token lapses (1 h) every mint would fail. This
+# writes a fresh OIDC token to that file. No-op for JSON keys and outside GitHub Actions.
+refresh_subject_token() {
+  local config="${CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE:-${GOOGLE_APPLICATION_CREDENTIALS:-}}"
+  [ -n "$config" ] && [ -f "$config" ] || return 0
+  [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] || return 0
+  [ "$(jq -r '.type // ""' "$config" 2>/dev/null)" = external_account ] || return 0
+  local source_file audience jwt
+  source_file=$(jq -r '.credential_source.file // ""' "$config")
+  audience=$(jq -r '.audience // ""' "$config")
+  [ -n "$source_file" ] && [ -n "$audience" ] || return 0
+  jwt=$(curl -sS --fail --max-time 30 -G \
+    -K <(printf 'header = "Authorization: bearer %s"\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN") \
+    --data-urlencode "audience=https:${audience}" \
+    "$ACTIONS_ID_TOKEN_REQUEST_URL" 2>/dev/null | jq -r '.value // ""' 2>/dev/null) || jwt=''
+  if [ -z "$jwt" ]; then
+    log "::warning::Could not refresh the GitHub OIDC token for workload identity"
+    return 1
+  fi
+  printf '%s' "$jwt" > "$source_file"
+}
+
 # Prints an ID token for platform-api, minted fresh for every read (tokens live 1 h).
 # Like extenda/actions setup-gcloud getIdToken: the exported access token is dropped, and
 # workload identity credentials need impersonation of the service account.
 platform_token() {
+  refresh_subject_token || true
   if env -u CLOUDSDK_AUTH_ACCESS_TOKEN gcloud auth print-identity-token --audiences=platform 2>/dev/null; then
     return
   fi
@@ -166,12 +194,14 @@ platform_token() {
     --impersonate-service-account="$account" --include-email
 }
 
-# Prints "<http status>\n<body>" for GET /canary/automatic/{service}.
+# Prints "<http status>\n<body>" for GET /canary/automatic/{service}, or "no_token\n" when no
+# ID token could be minted.
 platform_get_canary() {
   local token response
   if ! token=$(platform_token) || [ -z "$token" ]; then
-    log "::error::Could not mint an ID token with audience platform for the active gcloud account"
-    token=''
+    log "::warning::Could not mint an ID token with audience platform for the active gcloud account"
+    printf 'no_token\n\n'
+    return
   fi
   response=$(curl -sS --max-time 30 -w '\n%{http_code}' \
     -K <(printf 'header = "Authorization: Bearer %s"\n' "$token") \
@@ -184,15 +214,26 @@ iso_to_epoch() {
 }
 
 # Polls until the canary of REVISION ends. Prints "<outcome>\n<canary JSON or empty>".
+# A refused read (401/403) or a failed mint before any good read is a configuration fault and
+# ends the wait at once. After a good read it is retried until the deadline, so an expired
+# credential late in a long canary does not mark the unit stuck.
 wait_for_canary() {
-  local start deadline grace_end status body row_revision row_status row_started elapsed
+  local start deadline grace_end status body last_body='' row_revision row_status row_started elapsed
+  local read_ok=false auth_failing=false
   start=$(now)
   deadline=$((start + TIMEOUT_MINUTES * 60))
   grace_end=$((start + REGISTER_GRACE_MINUTES * 60))
   while true; do
     { read -r status; body=$(cat); } < <(platform_get_canary)
     case "$status" in
+      200 | 404)
+        read_ok=true
+        auth_failing=false
+        ;;
+    esac
+    case "$status" in
       200)
+        last_body="$body"
         row_revision=$(jq -r '.revision // ""' <<< "$body")
         row_status=$(jq -r '.status // ""' <<< "$body")
         if [ "$row_revision" = "$REVISION" ]; then
@@ -205,9 +246,15 @@ wait_for_canary() {
             *) log "Canary $REVISION has unknown status '$row_status'" ;;
           esac
         else
+          # Prod deploys run one at a time and wait for a single active revision, so a newer
+          # canary that starts from REVISION means REVISION served 100% when it started.
+          if [ "$(jq -r '.previous_revision // ""' <<< "$body")" = "$REVISION" ]; then
+            log "Canary of $row_revision started from $REVISION, so $REVISION reached 100%"
+            printf 'live\n%s\n' "$body"
+            return
+          fi
           row_started=$(iso_to_epoch "$(jq -r '.started_at // ""' <<< "$body")")
-          if [ "$(jq -r '.previous_revision // ""' <<< "$body")" = "$REVISION" ] \
-            || { [ "$DEPLOYED_AT" -gt 0 ] && [ "$row_started" -gt "$DEPLOYED_AT" ]; }; then
+          if [ "$DEPLOYED_AT" -gt 0 ] && [ "$row_started" -gt "$DEPLOYED_AT" ]; then
             printf 'superseded\n%s\n' "$body"
             return
           fi
@@ -225,10 +272,14 @@ wait_for_canary() {
           return
         fi
         ;;
-      401 | 403)
-        log "::error::platform-api refused GET /canary/automatic/$SERVICE with HTTP $status"
-        printf 'unreadable\n\n'
-        return
+      401 | 403 | no_token)
+        if [ "$read_ok" != true ]; then
+          log "::error::platform-api read of /canary/automatic/$SERVICE failed before any good read ($status)"
+          printf 'unreadable\n\n'
+          return
+        fi
+        log "::warning::platform-api read failed after an earlier good read ($status), retrying"
+        auth_failing=true
         ;;
       *)
         log "::warning::platform-api answered HTTP $status, retrying"
@@ -237,7 +288,11 @@ wait_for_canary() {
     elapsed=$(($(now) - start))
     if [ "$(now)" -ge "$deadline" ]; then
       log "No canary result after $((elapsed / 60)) minutes"
-      printf 'timeout\n%s\n' "$body"
+      if [ "$auth_failing" = true ]; then
+        printf 'unreadable\n%s\n' "$last_body"
+      else
+        printf 'timeout\n%s\n' "$last_body"
+      fi
       return
     fi
     sleep_for "$POLL_SECONDS"
@@ -264,7 +319,10 @@ comment_text() {
   text+="Revision: ${REVISION}"$'\n'
   [ -n "${RELEASE_TAG:-}" ] && text+="Release: ${RELEASE_TAG}"$'\n'
   [ -n "${COMMIT_SHA:-}" ] && text+="Commit: https://github.com/${REPOSITORY}/commit/${COMMIT_SHA}"$'\n'
-  if [ -n "$canary" ]; then
+  if [ -n "$canary" ] && [ "$(jq -r '.revision // ""' <<< "$canary")" != "$REVISION" ] \
+    && [ "$(jq -r '.previous_revision // ""' <<< "$canary")" = "$REVISION" ]; then
+    text+="Confirmed by the next canary: $(jq -r '.revision' <<< "$canary") started from ${REVISION} at $(jq -r '.started_at' <<< "$canary")"$'\n'
+  elif [ -n "$canary" ]; then
     text+="Canary: status $(jq -r '.status' <<< "$canary"), steps $(jq -r '.steps' <<< "$canary"), started $(jq -r '.started_at' <<< "$canary"), ended $(jq -r '.completed_at // "-"' <<< "$canary")"$'\n'
     if [ "$outcome" = "rolled_back" ]; then
       text+="Rollback reason: see the canary thread in $(jq -r '.slack_channel // "the clan Slack channel"' <<< "$canary")"$'\n'
