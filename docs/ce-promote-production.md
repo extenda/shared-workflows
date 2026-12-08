@@ -8,13 +8,14 @@ Two workflows take last week's Checkout Engine version to production:
 - [`ce-promote-production.yml`](../.github/workflows/ce-promote-production.yml) deploys a given sha to
   production and records it.
 
-Between them the caller runs its own sandbox deploy workflow, with its acceptance tests, for the same sha.
-Production is deployed only when that passed, because more changes can have been merged since the lift
-went to sandbox.
+Between them the caller runs its own sandbox deploy workflow for the same sha, which ends with the sandbox
+smoke test. The sandbox smoke test decides production: it is deployed only when it passes, because more
+changes can have been merged since the lift went to sandbox.
 
 Without the label nothing is promoted, so removing the label from the merged lift keeps that week out of
-production. Reverting a lift? Also remove its production label. There is no manual deploy or rollback: a
-manual run only previews. During a [freeze period](#freeze-periods) nothing is promoted.
+production. Reverting a lift? Also remove its production label. Only a scheduled run deploys production; Run
+workflow redeploys the release to sandbox and runs the sandbox smoke test, nothing more. There is no manual
+rollback. During a [freeze period](#freeze-periods) nothing is deployed.
 
 ## Before you call it
 
@@ -24,7 +25,7 @@ manual run only previews. During a [freeze period](#freeze-periods) nothing is p
   `production-label: production` on [`ce-dependency-lift.yml`](ce-dependency-lift.md), so every lift pull
   request gets the label. Production deploys outside these workflows write no record, so the production
   gate compares against an older release and can deploy a downgrade.
-- Alert on failures with a `workflow_run` watcher on the caller, like `send-slack.yml` in
+- Alert on failed and cancelled runs with a `workflow_run` watcher on the caller, like `send-slack.yml` in
   synsam-checkout-engine. Set `slack-channel` if you also want a line when a release is promoted.
 
 ## Gates
@@ -35,26 +36,27 @@ A run goes through these in order:
    on scheduled and manual runs alike. A malformed period: the run fails, nothing deployed.
 2. **Last week's lift.** The newest merged pull request with `lift-label` has the `label` and was merged at
    least `min-age-days` ago. No lift, no label, or too recent (a newer lift is on sandbox, so it waits a
-   week): green, nothing deployed.
+   week): green, nothing deployed. One exception fails the run: on a scheduled run, the newest lift was
+   merged less than a day ago while the lift before it is labelled and not in production. Then the release
+   train merged before the promotion ran and last week would be missed silently.
 3. **Sandbox release.** The newest run of `deploy-workflow` named `deploy <sha>`, whatever its result, among
    its 20 newest runs. That sha must contain the lift's merge commit. No such run, or it doesn't contain
    the lift: the run fails, nothing deployed.
 4. **Production.** The sha is compared with the last GitHub deployment record for the `production`
    environment, which `ce-promote-production.yml` writes after each deploy. Identical or older: green,
    nothing deployed. Newer, or no record yet: next gate.
-5. **Schedule.** Only a `schedule` run outputs the sha. Any other run writes what the schedule would deploy
-   to the run summary and stops.
-6. **Sandbox and tests.** The caller deploys the sha to sandbox with its deploy workflow and runs its
-   acceptance tests. A failure: the run fails, production is not touched.
+5. **Sandbox smoke test.** The select outputs the sha on every run. The caller deploys it to sandbox with its
+   deploy workflow, which runs the sandbox smoke test. A failure: the run fails, production is not touched.
+6. **Schedule.** Only a `schedule` run goes on to production. Re-runs (`run_attempt` above 1) skip sandbox
+   and production, so a stale selection is never deployed; the next scheduled run tries again.
 7. **Deploy.** Each service in `services` is deployed with `extenda/actions/cloud-deploy@v0` and
    `GCLOUD_AUTH_PROD`, image `<image>:<sha>`, at most `max-parallel` at a time. Each service has its own
    concurrency group, `production-deploy-<service>`.
 8. **Record.** A `production` deployment record for the sha, which gate 4 reads next time. With
    `slack-channel` set, it then posts `Promoted to production: <commit link>`.
 
-If the sandbox, the deploy or the record fails, the run fails. The 06:37 run tries again only while last
-week's lift is still the newest; once the release train has merged a new lift that morning, gate 2 waits
-for next week.
+If the sandbox smoke test, the deploy or the record fails, the run fails. The 06:37 run tries again; if the
+release train has merged a new lift by then, gate 2 fails the run so the missed week is not silent.
 
 ## Freeze periods
 
@@ -115,7 +117,7 @@ concurrency: cloud-deploy
 ```
 
 Use `${{ inputs.sha || github.event.client_payload.sha }}` (and the same for `image`) in its jobs, and pass
-the sha on to the acceptance tests so they check out the same commit. The workflow-level `concurrency`
+the sha on to the sandbox smoke test so it checks out the same commit. The workflow-level `concurrency`
 also applies when the promotion calls it, so a promotion and a release train deploy to sandbox wait for
 each other. Don't put the same group on the caller: GitHub cancels a called workflow whose group is
 already held by its caller.
@@ -146,7 +148,7 @@ jobs:
 
   sandbox:
     needs: select
-    if: needs.select.outputs.sha != ''
+    if: needs.select.outputs.sha != '' && github.run_attempt == 1
     uses: ./.github/workflows/deploy.yaml
     permissions:
       contents: read
@@ -158,6 +160,7 @@ jobs:
 
   production:
     needs: [select, sandbox]
+    if: github.event_name == 'schedule' && github.run_attempt == 1
     uses: extenda/shared-workflows/.github/workflows/ce-promote-production.yml@v0
     permissions:
       contents: read
@@ -174,8 +177,8 @@ jobs:
 
 Tuesday 03:37 UTC runs before a 04:07 release train, so last week's version goes to production and this
 week's to sandbox the same morning. A lift merged at about 04:17 is 6 days and 23 hours old at 03:37 the
-next Tuesday, hence the default `min-age-days: 6`. The sandbox deploy and tests take about ten minutes, so
-they are done before the train merges. The 06:37 run is a backup for a dropped or failed run.
+next Tuesday, hence the default `min-age-days: 6`. The sandbox deploy and smoke test take about ten minutes,
+so they are done before the train merges. The 06:37 run is a backup for a dropped or failed run.
 
 ## Inputs
 
@@ -189,8 +192,7 @@ they are done before the train merges. The 06:37 run is a backup for a dropped o
 | `deploy-workflow` | `deploy.yaml` | The sandbox deploy workflow file, with runs named `deploy <sha>`.           |
 | `freeze-periods`  |               | Frozen periods, one `YYYY-MM-DD YYYY-MM-DD` per line. Empty: no freeze.     |
 
-Outputs: `sha`, the release to deploy, and `release`, its short sha and lift for messages. Both are empty
-when nothing is promoted.
+Output: `sha`, the release to deploy. Empty when nothing is promoted.
 
 `ce-promote-production.yml`:
 
