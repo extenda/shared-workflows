@@ -35,6 +35,11 @@ on:
         required: false
         default: ""
         type: string
+      freeze-periods:
+        description: Periods when nothing is deployed to production, one per line as "YYYY-MM-DD YYYY-MM-DD", the first and last frozen day in Europe/Stockholm. Empty means no freeze.
+        required: false
+        default: ""
+        type: string
     secrets:
       SECRET_AUTH:
         required: true
@@ -65,7 +70,16 @@ jobs:
           LABEL: ${{ inputs.label }}
           MIN_AGE_DAYS: ${{ inputs.min-age-days }}
           DEPLOY_WORKFLOW: ${{ inputs.deploy-workflow }}
+          FREEZE_PERIODS: ${{ inputs.freeze-periods }}
         run: |
+          today="$(TZ=Europe/Stockholm date +%F)"
+          while read -r start end; do
+            if [[ ! "$today" < "$start" && ! "$today" > "$end" ]]; then
+              echo "::notice::Production is frozen from $start to $end. Nothing is deployed."
+              exit 0
+            fi
+          done <<< "$FREEZE_PERIODS"
+
           cutoff="$(date -u -d "$MIN_AGE_DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)"
           pr="$(gh pr list --repo "$REPO" --label "$LABEL" --state merged --json number,title,url,mergedAt,mergeCommit \
             | jq -c --arg cutoff "$cutoff" '[.[] | select(.mergedAt <= $cutoff)] | max_by(.mergedAt) // empty')"
