@@ -28,7 +28,7 @@ whose merge commit contains them, or when you add the label to them by hand.
 A run goes through these in order:
 
 1. **Freeze.** Today, in Europe/Stockholm, is inside one of the `freeze-periods`: green, nothing deployed,
-   on scheduled and manual runs alike.
+   on scheduled and manual runs alike. A malformed period: the run fails, nothing deployed.
 2. **Label and age.** The newest merged pull request with `label`, merged at least `min-age-days` ago.
    None: green, nothing deployed.
 3. **Production.** The merge commit is compared with the last GitHub deployment record for the
@@ -57,6 +57,9 @@ day, both included, as Europe/Stockholm dates.
 2027-06-22 2027-06-28
 ```
 
+Empty lines are skipped. Any other line that isn't two dates in this form, with the first day on or before
+the last, fails the run with an error that names the line, so a typo never silently lifts a freeze.
+
 On a frozen day every run stops at the first gate with the notice
 `Production is frozen from <start> to <end>. Nothing is deployed.` Sandbox deploys go on as usual; they
 are not part of this workflow. After the freeze, the next scheduled run applies the normal gates, so it
@@ -65,7 +68,8 @@ promotes the newest labelled release that is old enough.
 Keep the periods in a repository variable, so a freeze can be set or lifted without a commit (in a
 Checkout Engine repository every master commit releases and deploys). synsam-checkout-engine passes
 `freeze-periods: ${{ vars.PRODUCTION_FREEZE }}` and sets `PRODUCTION_FREEZE` under Settings, Secrets and
-variables, Actions, Variables.
+variables, Actions, Variables. Setting the variable needs admin access to the repository and leaves no git
+history.
 
 ## Emergencies
 
