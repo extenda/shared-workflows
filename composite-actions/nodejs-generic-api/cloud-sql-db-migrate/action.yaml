@@ -30,6 +30,10 @@ inputs:
   db_pass_secret_name:
     description: "Key name of the database password in gcp secret manager"
     required: true
+  node-version:
+    description: "Node.js version to run the migration with"
+    required: false
+    default: '16'
 runs:
   using: "composite"
   steps:
@@ -38,7 +42,7 @@ runs:
     - name: Install Node
       uses: actions/setup-node@v2
       with:
-        node-version: 16
+        node-version: ${{ inputs.node-version }}
 
     - uses: extenda/actions/setup-gcloud@v0
       id: gcloud
