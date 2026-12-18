@@ -48,6 +48,11 @@ on:
         type: boolean
         required: false
         default: true
+      image-tag:
+        description: 'Image tag to deploy to staging, e.g. the commit sha of an image not released yet. Defaults to the current release version.'
+        type: string
+        required: false
+        default: ''
 jobs:
   deploy:
     if: github.ref == 'refs/heads/master'
@@ -89,7 +94,7 @@ jobs:
           secrets-account-key: ${{ secrets.SECRET_AUTH }}
           service-account-key: ${{ secrets.GCLOUD_AUTH }}
           service-definition: ${{ inputs.service-definition }}
-          image: eu.gcr.io/extenda/${{ secrets.GCR_image_name }}:${{ steps.semver.outputs.release-version }}
+          image: eu.gcr.io/extenda/${{ secrets.GCR_image_name }}:${{ inputs.image-tag || steps.semver.outputs.release-version }}
           update-dns: always
 
       - name: Deploy to Autopilot prod
