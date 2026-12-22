@@ -47,12 +47,7 @@ on:
         default: 120
 
 jobs:
-  pause:
-    uses: extenda/shared-workflows/.github/workflows/fnl-prod-pause.yml@master
-
   deploy:
-      needs: pause
-      if: needs.pause.outputs.paused != 'true'
       runs-on: ubuntu-latest
       concurrency:
         group: fnl-prod-${{ github.repository }}
