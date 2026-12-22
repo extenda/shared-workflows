@@ -1,0 +1,38 @@
+name: Production pause
+
+# Tells a Financial and Logistics deploy whether production is paused. While it is, a change on master deploys to
+# staging only. To deploy it after the pause, re-run the `pause / check` job of the newest held run (GitHub re-runs
+# the jobs that need it; re-running only the production job keeps paused=true), or merge the next change.
+# A hotfix during the pause: set the repository variable PROD_PAUSE_OVERRIDE to true, re-run the `pause / check` job
+# of the run, then remove the variable. A PAUSED_UNTIL that does not parse fails this job, so nothing deploys.
+
+on:
+  workflow_call:
+    outputs:
+      paused:
+        description: "'true' while production deploys are paused"
+        value: ${{ jobs.check.outputs.paused }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      paused: ${{ steps.check.outputs.paused }}
+    steps:
+      - name: Check the production pause
+        id: check
+        shell: bash
+        env:
+          PAUSED_UNTIL: "2027-01-04T00:00:00+01:00"
+          OVERRIDE: ${{ vars.PROD_PAUSE_OVERRIDE }}
+        run: |
+          end=$(date -u -d "$PAUSED_UNTIL" +%s)
+          if [ "$OVERRIDE" = "true" ]; then
+            echo "paused=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Production pause overridden by the repository variable PROD_PAUSE_OVERRIDE"
+          elif [ "$(date -u +%s)" -lt "$end" ]; then
+            echo "paused=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Production deploys are paused until $PAUSED_UNTIL (code freeze). This change stops at staging. After the pause, re-run this pause / check job to deploy it."
+          else
+            echo "paused=false" >> "$GITHUB_OUTPUT"
+          fi
