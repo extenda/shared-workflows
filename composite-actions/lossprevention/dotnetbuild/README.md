@@ -34,6 +34,8 @@ Build, test, analyze, and optionally publish Docker images and Pact contracts fo
 | `pact-directory`          | No       |                                | Directory for Pact files. Leave out to disable consumer side Pact steps.                                       |
 | `pact-broker-baseuri`     | No       | `https://pact-broker.retailsvc.com` | Base URI for the Pact broker (used to publish Pacts).                                           |
 | `skip-vulnerability-scan` | No       | `false`                        | Set to `true` to skip the Trivy vulnerability scan of the built Docker image.                    |
+| `package-source-mapping`  | No       | `true`                         | Restore `HiiRetail.*` from the internal feed only and everything else from nuget.org. Set to `false` to switch off. |
+| `internal-package-patterns` | No     |                                | Extra package ID patterns to restore from the internal feed only, e.g. `Contoso.Example Contoso.Tools.*`. |
 
 ## Outputs
 
@@ -54,6 +56,7 @@ Build, test, analyze, and optionally publish Docker images and Pact contracts fo
 
 ## Notes
 
+- Restore fails on NU1603, when a requested package version is not found and another one would be used instead.
 - Only pushes and attests Docker images when running on the `master` branch.
 - The vulnerability scan runs before the push, so a vulnerable image fails the build and is never pushed or attested.
 - Pact steps are only executed if `pact-directory` is provided.
