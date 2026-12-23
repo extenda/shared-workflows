@@ -41,10 +41,7 @@ runs:
         secrets: |
           NEXUS-PASSWORD: nexus-password
           NEXUS-USERNAME: nexus-username
-          SONARCLOUD-TOKEN: sonarcloud-token
           NUGET-API-KEY: nuget-api-key
-          GITHUB-TOKEN: github-token
-          STYRA_TOKEN: styra-das-token
 
     - name: Determine version
       uses: extenda/actions/conventional-version@v0
@@ -63,8 +60,10 @@ runs:
 
     - name: Build dotnet solution
       shell: sh
+      env:
+        PACKAGE_VERSION: ${{ steps.semver.outputs.composed-version-string }}
       run: |
-        dotnet build src/ --configuration Release /p:Version=${{ steps.semver.outputs.composed-version-string }}
+        dotnet build src/ --configuration Release /p:Version="$PACKAGE_VERSION"
 
     # --no-build, so that the package is not created again with another version.
     - name: Run tests
