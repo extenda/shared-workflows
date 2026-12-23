@@ -34,23 +34,12 @@ Build, test, analyze, and optionally publish Docker images and Pact contracts fo
 | `pact-directory`          | No       |                                | Directory for Pact files. Leave out to disable consumer side Pact steps.                                       |
 | `pact-broker-baseuri`     | No       | `https://pact-broker.retailsvc.com` | Base URI for the Pact broker (used to publish Pacts).                                           |
 | `skip-vulnerability-scan` | No       | `false`                        | Set to `true` to skip the Trivy vulnerability scan of the built Docker image.                    |
-| `package-source-mapping`  | No       | `true`                         | Restore [internal packages](#internal-packages) from the internal feed only and everything else from nuget.org. Set to `false` to switch off. |
+| `package-source-mapping`  | No       | `true`                         | Restore [internal packages](../dotnetrestore/README.md#internal-packages) from the internal feed only and everything else from nuget.org. Set to `false` to switch off. |
 
 ## Internal packages
 
-These package IDs are restored from the internal feed only, in every repository that uses this action:
-
-- `HiiRetail.*`
-- `Testcontainers.Spanner`
-
-The list is `INTERNAL_PACKAGES` in [`action.yml`](action.yml).
-Restore fails when a requested version of one of them is not on the internal feed, also when nuget.org has it.
-
-If an official public package takes over one of these names and you want to use it:
-
-1. Check that the package on nuget.org comes from the expected owner.
-2. Check which repositories still use the internal package of that name. After the removal that name is restored from nuget.org only, so first move them to the public package or rename the internal one.
-3. Remove the name from `INTERNAL_PACKAGES` and from the list above.
+Internal packages are restored from the internal feed only.
+The list and the steps to remove a name from it are in [dotnetrestore](../dotnetrestore/README.md#internal-packages).
 
 ## Outputs
 
