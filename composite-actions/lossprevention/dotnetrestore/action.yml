@@ -1,0 +1,47 @@
+name: 'DotnetRestore'
+description: 'Setup .NET, package feeds, Sonar scanner start and restore for lossprevention. Used by dotnetbuild and dotnetlibrarybuild.'
+
+inputs:
+  secret-auth:
+    description: 'SECRET_AUTH value from secrets. Used by the Sonar scanner.'
+    required: true
+  dotnet-version:
+    description: 'Version of dotnet to install'
+    required: true
+  sonar-host:
+    description: 'The host to use for sonar scanning'
+    required: false
+    default: 'https://sonarcloud.io'
+  sonar-dotnet-args:
+    description: Custom Sonar arguments that will be appended to the dotnet scanner command
+    required: false
+
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: ${{ inputs.dotnet-version }}
+
+    - name: Restore internal packages from the internal feed only
+      shell: sh
+      run: install -D -m 600 "$GITHUB_ACTION_PATH/nuget.config" "$HOME/.nuget/NuGet/NuGet.Config"
+
+    - name: Register nuget source
+      shell: sh
+      run: dotnet nuget add source "https://repo.extendaretail.com/repository/nuget-hosted/" --name "Extenda hosted" --username ${{ env.NEXUS-USERNAME }} --password ${{ env.NEXUS-PASSWORD }} --store-password-in-clear-text
+
+    - name: Start Sonar Scanner
+      uses: extenda/actions/sonar-scanner@v0
+      with:
+        sonar-host: ${{ inputs.sonar-host }}
+        sonar-scanner: dotnet
+        service-account-key: ${{ inputs.secret-auth }}
+        dotnet-args: ${{ inputs.sonar-dotnet-args }}
+
+    - name: Restore dependencies
+      shell: sh
+      # Every warning fails the restore, except vulnerability ones (NU1900-NU1904): a new advisory must not stop all builds.
+      run: dotnet restore src/ -warnaserror -warnnotaserror:NU1900,NU1901,NU1902,NU1903,NU1904
