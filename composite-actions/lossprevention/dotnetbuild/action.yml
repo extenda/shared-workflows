@@ -101,17 +101,9 @@ runs:
         dotnet-args: ${{ inputs.sonar-dotnet-args }}
 
     - name: Restore dependencies
-      shell: bash
-      # NU1603: the requested version was not found and another one was picked instead. Fail on it.
-      run: |
-        log="$RUNNER_TEMP/dotnet-restore.log"
-        dotnet restore src/ -warnaserror:NU1603 2>&1 | tee "$log" || {
-          status=$?
-          if grep -qE 'NU(110[123]|1603)' "$log"; then
-            echo "::error::A package version was not found on the feed it is mapped to. Internal packages come from the internal feed only (see nuget.config in the dotnetbuild action). If the missing package has an internal name, it may be a fake package or a public one with the same name: check before merging."
-          fi
-          exit "$status"
-        }
+      shell: sh
+      # Every warning fails the restore, except vulnerability ones (NU1900-NU1904): a new advisory must not stop all builds.
+      run: dotnet restore src/ -warnaserror -warnnotaserror:NU1900,NU1901,NU1902,NU1903,NU1904
 
     - name: Build dotnet solution
       shell: sh
