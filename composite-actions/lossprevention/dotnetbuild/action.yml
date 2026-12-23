@@ -42,10 +42,6 @@ inputs:
     description: 'Skip the Trivy vulnerability scan of the built docker image (true/false)'
     required: false
     default: 'false'
-  package-source-mapping:
-    description: 'Restore the internal packages listed in this action from the internal feed only and everything else from nuget.org. Set to false to switch off.'
-    required: false
-    default: 'true'
 
 outputs:
   version:
@@ -88,69 +84,13 @@ runs:
       with:
         dotnet-version: ${{ inputs.dotnet-version }}
 
+    - name: Restore internal packages from the internal feed only
+      shell: sh
+      run: install -D -m 600 "$GITHUB_ACTION_PATH/nuget.config" "$HOME/.nuget/NuGet/NuGet.Config"
+
     - name: Register nuget source
       shell: sh
       run: dotnet nuget add source "https://repo.extendaretail.com/repository/nuget-hosted/" --name "Extenda hosted" --username ${{ env.NEXUS-USERNAME }} --password ${{ env.NEXUS-PASSWORD }} --store-password-in-clear-text
-
-    - name: Map internal packages to the internal feed
-      id: source-mapping
-      if: inputs.package-source-mapping != 'false'
-      shell: bash
-      run: |
-        python3 - <<'EOF'
-        import os
-        import sys
-        import xml.etree.ElementTree as ET
-
-        INTERNAL = "Extenda hosted"
-        PUBLIC = "nuget.org"
-
-        # INTERNAL PACKAGES: restored from the internal feed only.
-        # An exact package ID, or a prefix ending in *. See the README before removing one.
-        INTERNAL_PACKAGES = [
-            "HiiRetail.*",
-            "Testcontainers.Spanner",
-        ]
-
-        def fail(message):
-            print(f"::error title=NuGet package source mapping::{message}")
-            sys.exit(1)
-
-        path = os.path.expanduser("~/.nuget/NuGet/NuGet.Config")
-        if not os.path.isfile(path):
-            fail(f"NuGet config not found at {path}")
-        try:
-            tree = ET.parse(path)
-        except ET.ParseError:
-            fail(f"NuGet config at {path} is not valid XML")
-        root = tree.getroot()
-
-        sources = {add.get("key") for add in root.findall("./packageSources/add")}
-        disabled = {
-            add.get("key")
-            for add in root.findall("./disabledPackageSources/add")
-            if (add.get("value") or "").lower() == "true"
-        }
-        for key in (PUBLIC, INTERNAL):
-            if key not in sources:
-                fail(f"Package source '{key}' is missing from {path}")
-            if key in disabled:
-                fail(f"Package source '{key}' is disabled in {path}")
-
-        if root.find("packageSourceMapping") is not None:
-            fail(f"{path} already has a packageSourceMapping, so internal packages cannot be mapped to the internal feed. Remove that mapping before this action runs.")
-
-        mapping = ET.SubElement(root, "packageSourceMapping")
-        for key, patterns in ((PUBLIC, ["*"]), (INTERNAL, INTERNAL_PACKAGES)):
-            source = ET.SubElement(mapping, "packageSource", key=key)
-            for pattern in patterns:
-                ET.SubElement(source, "package", pattern=pattern)
-        tree.write(path, encoding="utf-8", xml_declaration=True)
-        # The restore step names these in its error message. No output means no mapping.
-        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-            print("patterns=" + " ".join(INTERNAL_PACKAGES), file=output)
-        print(f"Mapped {', '.join(INTERNAL_PACKAGES)} to '{INTERNAL}', everything else to '{PUBLIC}'")
-        EOF
 
     - name: Start Sonar Scanner
       uses: extenda/actions/sonar-scanner@v0
@@ -162,33 +102,16 @@ runs:
 
     - name: Restore dependencies
       shell: bash
-      env:
-        INTERNAL_PATTERNS: ${{ steps.source-mapping.outputs.patterns }}
+      # NU1603: the requested version was not found and another one was picked instead. Fail on it.
       run: |
-        # NU1603: the requested version was not found and another one was picked instead.
-        # -warnaserror adds to the projects' own settings, a WarningsAsErrors property would replace them.
         log="$RUNNER_TEMP/dotnet-restore.log"
-        set +e
-        dotnet restore src/ -warnaserror:NU1603 2>&1 | tee "$log"
-        status=${PIPESTATUS[0]}
-        # errexit stays off: a grep without a match must not replace the restore's exit code.
-        if [ "$status" -ne 0 ] && [ -n "$INTERNAL_PATTERNS" ]; then
-          # read does not expand the * against files in the working directory.
-          read -ra patterns <<< "$INTERNAL_PATTERNS"
-          missing=$({
-            grep -oiE 'NU110[123]: Unable to find (a stable )?package [A-Za-z0-9_.-]+' "$log" | awk '{print $NF}'
-            grep -iE 'NU1603' "$log" | grep -oiE 'but [A-Za-z0-9_.-]+ [A-Za-z0-9_.+-]+ was not found' | awk '{print $2}'
-          } | sed 's/\.$//' | sort -u | while read -r id; do
-            for pattern in "${patterns[@]}"; do
-              # The pattern is unquoted so that a trailing * matches the rest of the ID; dots stay literal.
-              if [[ ${id,,} == ${pattern,,} ]]; then echo "$id"; break; fi
-            done
-          done | paste -sd ' ' -)
-          if [ -n "$missing" ]; then
-            echo "::error title=Internal package version not found::A requested version of $missing is not on the internal feed, and this name is restored from that feed only. It may be a fake package, or a public package that now uses the same name: do not merge this change until it has been checked."
+        dotnet restore src/ -warnaserror:NU1603 2>&1 | tee "$log" || {
+          status=$?
+          if grep -qE 'NU(110[123]|1603)' "$log"; then
+            echo "::error::A package version was not found on the feed it is mapped to. Internal packages come from the internal feed only (see nuget.config in the dotnetbuild action). If the missing package has an internal name, it may be a fake package or a public one with the same name: check before merging."
           fi
-        fi
-        exit "$status"
+          exit "$status"
+        }
 
     - name: Build dotnet solution
       shell: sh

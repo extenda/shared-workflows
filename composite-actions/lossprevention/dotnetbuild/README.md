@@ -34,23 +34,15 @@ Build, test, analyze, and optionally publish Docker images and Pact contracts fo
 | `pact-directory`          | No       |                                | Directory for Pact files. Leave out to disable consumer side Pact steps.                                       |
 | `pact-broker-baseuri`     | No       | `https://pact-broker.retailsvc.com` | Base URI for the Pact broker (used to publish Pacts).                                           |
 | `skip-vulnerability-scan` | No       | `false`                        | Set to `true` to skip the Trivy vulnerability scan of the built Docker image.                    |
-| `package-source-mapping`  | No       | `true`                         | Restore [internal packages](#internal-packages) from the internal feed only and everything else from nuget.org. Set to `false` to switch off. |
 
 ## Internal packages
 
-These package IDs are restored from the internal feed only, in every repository that uses this action:
+[`nuget.config`](nuget.config) lists the internal package names.
+They are restored from the internal feed only, everything else from nuget.org.
+The action replaces the runner's user NuGet config with that file, so do not add NuGet sources there before this action.
 
-- `HiiRetail.*`
-- `Testcontainers.Spanner`
-
-The list is `INTERNAL_PACKAGES` in [`action.yml`](action.yml).
-Restore fails when a requested version of one of them is not on the internal feed, also when nuget.org has it.
-
-If an official public package takes over one of these names and you want to use it:
-
-1. Check that the package on nuget.org comes from the expected owner.
-2. Check which repositories still use the internal package of that name. After the removal that name is restored from nuget.org only, so first move them to the public package or rename the internal one.
-3. Remove the name from `INTERNAL_PACKAGES` and from the list above.
+If an official public package takes over an internal name and you want to use it, check its owner on nuget.org,
+move the repositories that still use the internal package (or rename it), and then remove the name from `nuget.config`.
 
 ## Outputs
 
@@ -71,7 +63,7 @@ If an official public package takes over one of these names and you want to use 
 
 ## Notes
 
-- Restore fails on NU1603, when a requested package version is not found and another one would be used instead. Setting `package-source-mapping` to `false` does not switch this off.
+- Restore fails on NU1603, when a requested package version is not found and another one would be used instead.
 - Only pushes and attests Docker images when running on the `master` branch.
 - The vulnerability scan runs before the push, so a vulnerable image fails the build and is never pushed or attested.
 - Pact steps are only executed if `pact-directory` is provided.
