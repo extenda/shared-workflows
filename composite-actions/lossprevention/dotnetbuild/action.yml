@@ -97,6 +97,7 @@ runs:
       run: dotnet nuget add source "https://repo.extendaretail.com/repository/nuget-hosted/" --name "Extenda hosted" --username ${{ env.NEXUS-USERNAME }} --password ${{ env.NEXUS-PASSWORD }} --store-password-in-clear-text
 
     - name: Map internal packages to the internal feed
+      id: source-mapping
       if: inputs.package-source-mapping != 'false'
       shell: bash
       env:
@@ -137,8 +138,7 @@ runs:
                 fail(f"Package source '{key}' is disabled in {path}")
 
         if root.find("packageSourceMapping") is not None:
-            print(f"::warning title=NuGet package source mapping::{path} already has a mapping, leaving it unchanged")
-            sys.exit(0)
+            fail(f"{path} already has a packageSourceMapping, so internal packages cannot be mapped to the internal feed. Remove that mapping before this action runs.")
 
         extra = [p for p in re.split(r"[\s,;]+", os.environ.get("INTERNAL_PACKAGE_PATTERNS", "")) if p]
         valid = re.compile(r"[A-Za-z0-9_]+([.-][A-Za-z0-9_]+)*(\.?\*)?")
@@ -152,6 +152,9 @@ runs:
             for pattern in patterns:
                 ET.SubElement(source, "package", pattern=pattern)
         tree.write(path, encoding="utf-8", xml_declaration=True)
+        # Only validated patterns reach the restore step. No output means no mapping.
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            print("patterns=" + " ".join(["HiiRetail.*", *extra]), file=output)
         print(f"Mapped HiiRetail.* and {len(extra)} extra pattern(s) to '{INTERNAL}', everything else to '{PUBLIC}'")
         EOF
 
@@ -166,7 +169,7 @@ runs:
     - name: Restore dependencies
       shell: bash
       env:
-        PACKAGE_SOURCE_MAPPING: ${{ inputs.package-source-mapping }}
+        INTERNAL_PATTERNS: ${{ steps.source-mapping.outputs.patterns }}
       run: |
         # NU1603: the requested version was not found and another one was picked instead.
         # -warnaserror adds to the projects' own settings, a WarningsAsErrors property would replace them.
@@ -175,11 +178,18 @@ runs:
         dotnet restore src/ -warnaserror:NU1603 2>&1 | tee "$log"
         status=${PIPESTATUS[0]}
         # errexit stays off: a grep without a match must not replace the restore's exit code.
-        if [ "$status" -ne 0 ] && [ "$PACKAGE_SOURCE_MAPPING" != "false" ]; then
+        if [ "$status" -ne 0 ] && [ -n "$INTERNAL_PATTERNS" ]; then
+          # read does not expand the * against files in the working directory.
+          read -ra patterns <<< "$INTERNAL_PATTERNS"
           missing=$({
-            grep -oiE 'NU110[123]: Unable to find (a stable )?package HiiRetail\.[A-Za-z0-9_.-]+' "$log"
-            grep -iE 'NU1603' "$log" | grep -oiE 'but HiiRetail\.[A-Za-z0-9_.-]+ [A-Za-z0-9_.+-]+ was not found'
-          } | grep -oiE 'HiiRetail\.[A-Za-z0-9_.-]+' | sed 's/\.$//' | sort -u | paste -sd ' ' -)
+            grep -oiE 'NU110[123]: Unable to find (a stable )?package [A-Za-z0-9_.-]+' "$log" | awk '{print $NF}'
+            grep -iE 'NU1603' "$log" | grep -oiE 'but [A-Za-z0-9_.-]+ [A-Za-z0-9_.+-]+ was not found' | awk '{print $2}'
+          } | sed 's/\.$//' | sort -u | while read -r id; do
+            for pattern in "${patterns[@]}"; do
+              # The pattern is unquoted so that a trailing * matches the rest of the ID; dots stay literal.
+              if [[ ${id,,} == ${pattern,,} ]]; then echo "$id"; break; fi
+            done
+          done | paste -sd ' ' -)
           if [ -n "$missing" ]; then
             echo "::error title=Internal package version not found::A requested version of $missing is not on the internal feed. It may be a fake package: do not merge this change until the version has been checked."
           fi

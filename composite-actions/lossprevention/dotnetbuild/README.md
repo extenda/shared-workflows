@@ -56,7 +56,7 @@ Build, test, analyze, and optionally publish Docker images and Pact contracts fo
 
 ## Notes
 
-- Restore fails on NU1603, when a requested package version is not found and another one would be used instead.
+- Restore fails on NU1603, when a requested package version is not found and another one would be used instead. Setting `package-source-mapping` to `false` does not switch this off.
 - Only pushes and attests Docker images when running on the `master` branch.
 - The vulnerability scan runs before the push, so a vulnerable image fails the build and is never pushed or attested.
 - Pact steps are only executed if `pact-directory` is provided.
