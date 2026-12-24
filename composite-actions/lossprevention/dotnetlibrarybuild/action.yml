@@ -1,0 +1,61 @@
+name: 'DotnetLibraryBuild'
+description: 'Build step for lossprevention .NET libraries'
+
+inputs:
+  secret-auth:
+    description: 'SECRET_AUTH value from secrets.'
+    required: true
+  dotnet-version:
+    description: 'Version of dotnet to install, used for build and test'
+    required: true
+  sonar-dotnet-args:
+    description: Custom Sonar arguments that will be appended to the dotnet scanner command
+    required: false
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+
+    # The secrets are exported to the environment of the whole job, so the caller can publish with NUGET-API-KEY.
+    - uses: extenda/actions/gcp-secret-manager@v0
+      with:
+        service-account-key: ${{ inputs.secret-auth }}
+        secrets: |
+          NUGET-API-KEY: nuget-api-key
+
+    - name: Determine version
+      uses: extenda/actions/conventional-version@v0
+      id: semver
+
+    # Setup .NET, package feeds, Sonar scanner start and restore, shared with dotnetbuild.
+    # $/ is this repository at the commit that is running.
+    - name: Restore
+      uses: $/composite-actions/lossprevention/dotnetrestore
+      with:
+        secret-auth: ${{ inputs.secret-auth }}
+        dotnet-version: ${{ inputs.dotnet-version }}
+        sonar-dotnet-args: ${{ inputs.sonar-dotnet-args }}
+
+    - name: Build dotnet solution
+      shell: sh
+      env:
+        PACKAGE_VERSION: ${{ steps.semver.outputs.composed-version-string }}
+      run: |
+        dotnet build src/ --configuration Release /p:Version="$PACKAGE_VERSION"
+
+    # --no-build, so that the package is not created again with another version.
+    - name: Run tests
+      shell: sh
+      run: |
+        dotnet test src/ --configuration Release --no-build /p:CollectCoverage=true /p:CoverletOutputFormat=opencover
+
+    - name: Analyze with Sonar
+      uses: extenda/actions/sonar-scanner@v0
+      with:
+        sonar-host: https://sonarcloud.io
+        sonar-scanner: dotnet
+        service-account-key: ${{ inputs.secret-auth }}

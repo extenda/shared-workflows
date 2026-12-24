@@ -37,13 +37,7 @@ Build, test, analyze, and optionally publish Docker images and Pact contracts fo
 
 ## Internal packages
 
-[`nuget.config`](nuget.config) lists the internal package names.
-They are restored from the internal feed only, everything else from nuget.org.
-If restore cannot find a version of one of them, it may be a fake package or a public one with the same name: check before merging.
-The action replaces the runner's user NuGet config with that file, so do not add NuGet sources there before this action.
-
-If an official public package takes over an internal name and you want to use it, check its owner on nuget.org,
-move the repositories that still use the internal package (or rename it), and then remove the name from `nuget.config`.
+Some package names are restored from the internal feed only, see [dotnetrestore](../dotnetrestore/README.md#internal-packages).
 
 ## Outputs
 
