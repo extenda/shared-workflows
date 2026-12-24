@@ -35,6 +35,16 @@ Build, test, analyze, and optionally publish Docker images and Pact contracts fo
 | `pact-broker-baseuri`     | No       | `https://pact-broker.retailsvc.com` | Base URI for the Pact broker (used to publish Pacts).                                           |
 | `skip-vulnerability-scan` | No       | `false`                        | Set to `true` to skip the Trivy vulnerability scan of the built Docker image.                    |
 
+## Internal packages
+
+[`nuget.config`](nuget.config) lists the internal package names.
+They are restored from the internal feed only, everything else from nuget.org.
+If restore cannot find a version of one of them, it may be a fake package or a public one with the same name: check before merging.
+The action replaces the runner's user NuGet config with that file, so do not add NuGet sources there before this action.
+
+If an official public package takes over an internal name and you want to use it, check its owner on nuget.org,
+move the repositories that still use the internal package (or rename it), and then remove the name from `nuget.config`.
+
 ## Outputs
 
 | Name      | Description                                                                 |
@@ -54,6 +64,7 @@ Build, test, analyze, and optionally publish Docker images and Pact contracts fo
 
 ## Notes
 
+- Restore fails on every warning, except vulnerability warnings (NU1901 to NU1904) and failing to fetch the vulnerability data (NU1900), so that a new advisory or an outage does not stop all builds. Projects that set `TreatWarningsAsErrors` still fail on those.
 - Only pushes and attests Docker images when running on the `master` branch.
 - The vulnerability scan runs before the push, so a vulnerable image fails the build and is never pushed or attested.
 - Pact steps are only executed if `pact-directory` is provided.

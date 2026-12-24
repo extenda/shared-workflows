@@ -84,6 +84,10 @@ runs:
       with:
         dotnet-version: ${{ inputs.dotnet-version }}
 
+    - name: Restore internal packages from the internal feed only
+      shell: sh
+      run: install -D -m 600 "$GITHUB_ACTION_PATH/nuget.config" "$HOME/.nuget/NuGet/NuGet.Config"
+
     - name: Register nuget source
       shell: sh
       run: dotnet nuget add source "https://repo.extendaretail.com/repository/nuget-hosted/" --name "Extenda hosted" --username ${{ env.NEXUS-USERNAME }} --password ${{ env.NEXUS-PASSWORD }} --store-password-in-clear-text
@@ -98,7 +102,8 @@ runs:
 
     - name: Restore dependencies
       shell: sh
-      run: dotnet restore src/
+      # Every warning fails the restore, except vulnerability ones (NU1900-NU1904): a new advisory must not stop all builds.
+      run: dotnet restore src/ -warnaserror -warnnotaserror:NU1900,NU1901,NU1902,NU1903,NU1904
 
     - name: Build dotnet solution
       shell: sh
