@@ -8,19 +8,9 @@ inputs:
   dotnet-version:
     description: 'Version of dotnet to install, used for build and test'
     required: true
-  sonar-host:
-    description: 'The host to use for sonar scanning'
-    required: false
-    default: 'https://sonarcloud.io'
   sonar-dotnet-args:
     description: Custom Sonar arguments that will be appended to the dotnet scanner command
     required: false
-
-outputs:
-  version:
-    description: 'The composed version string from conventional-version, used as the package version.'
-    value: ${{ steps.semver.outputs.composed-version-string }}
-
 
 runs:
   using: 'composite'
@@ -50,7 +40,6 @@ runs:
       with:
         secret-auth: ${{ inputs.secret-auth }}
         dotnet-version: ${{ inputs.dotnet-version }}
-        sonar-host: ${{ inputs.sonar-host }}
         sonar-dotnet-args: ${{ inputs.sonar-dotnet-args }}
 
     - name: Build dotnet solution
@@ -69,6 +58,6 @@ runs:
     - name: Analyze with Sonar
       uses: extenda/actions/sonar-scanner@v0
       with:
-        sonar-host: ${{ inputs.sonar-host }}
+        sonar-host: https://sonarcloud.io
         sonar-scanner: dotnet
         service-account-key: ${{ inputs.secret-auth }}

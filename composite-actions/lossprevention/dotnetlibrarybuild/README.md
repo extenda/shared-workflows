@@ -4,46 +4,17 @@ Build, test and analyze lossprevention libraries using .NET.
 It builds no container image and logs in to no Google Cloud project for deployment.
 Creating the release and publishing the package stay in the library's workflow.
 
-## Usage
-
-```yaml
-- name: Build and test
-  id: build
-  uses: extenda/shared-workflows/composite-actions/lossprevention/dotnetlibrarybuild@master
-  with:
-    secret-auth: ${{ secrets.SECRET_AUTH }}
-    dotnet-version: '8.0.x'
-    # Optional:
-    sonar-host: 'https://sonarcloud.io'
-    sonar-dotnet-args: '/d:sonar.exclusions=.claude/**'
-```
-
 ## Inputs
 
 | Name                | Required | Default                 | Description                                       |
 |---------------------|----------|-------------------------|---------------------------------------------------|
 | `secret-auth`       | Yes      |                         | SECRET_AUTH value from secrets.                   |
 | `dotnet-version`    | Yes      |                         | Version of .NET to install (e.g., `8.0.x`).       |
-| `sonar-host`        | No       | `https://sonarcloud.io` | Host to use for Sonar scanning.                   |
 | `sonar-dotnet-args` | No       |                         | Arguments appended to the dotnet scanner command. |
-
-## Outputs
-
-| Name      | Description                                                        |
-|-----------|--------------------------------------------------------------------|
-| `version` | The composed version string that the package was built with.       |
-
-## Features
-
-- Checks out code and sets up .NET.
-- Restores dependencies from the internal feed and nuget.org.
-- Builds `src/` in Release with the composed version.
-- Runs tests with coverage.
-- Runs SonarCloud analysis.
 
 ## Notes
 
-- Restore fails on every warning, except vulnerability warnings (NU1901 to NU1904) and failing to fetch the vulnerability data (NU1900).
+- Restore fails on every warning, except vulnerability warnings (NU1901 to NU1904) and failing to fetch the vulnerability data (NU1900). Projects that set `TreatWarningsAsErrors` still fail on those.
 - Some package names are restored from the internal feed only, see [dotnetrestore](../dotnetrestore/README.md#internal-packages).
 - The secrets stay in the job environment after this action, so later steps can use `NUGET-API-KEY`.
 
