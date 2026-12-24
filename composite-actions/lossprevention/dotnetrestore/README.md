@@ -4,13 +4,13 @@ Set up .NET and the package feeds, start the Sonar scanner and restore `src/` fo
 This is the shared part of [dotnetbuild](../dotnetbuild/README.md) (services) and [dotnetlibrarybuild](../dotnetlibrarybuild/README.md) (libraries).
 Use one of those two rather than this action.
 
-Before this action runs, the code is checked out and `NEXUS-USERNAME` and `NEXUS-PASSWORD` are in the job environment.
+Before this action runs, the code is checked out.
 
 ## Inputs
 
 | Name                | Required | Default                 | Description                                                |
 |---------------------|----------|-------------------------|------------------------------------------------------------|
-| `secret-auth`       | Yes      |                         | SECRET_AUTH value from secrets, used by the Sonar scanner. |
+| `secret-auth`       | Yes      |                         | SECRET_AUTH value from secrets, for Nexus and Sonar.       |
 | `dotnet-version`    | Yes      |                         | Version of .NET to install (e.g., `8.0.x`).                |
 | `sonar-host`        | No       | `https://sonarcloud.io` | Host to use for Sonar scanning.                            |
 | `sonar-dotnet-args` | No       |                         | Arguments appended to the dotnet scanner command.          |

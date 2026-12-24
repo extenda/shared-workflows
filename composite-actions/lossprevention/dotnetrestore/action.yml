@@ -3,7 +3,7 @@ description: 'Setup .NET, package feeds, Sonar scanner start and restore for los
 
 inputs:
   secret-auth:
-    description: 'SECRET_AUTH value from secrets. Used by the Sonar scanner.'
+    description: 'SECRET_AUTH value from secrets. Used to fetch the Nexus secrets and by the Sonar scanner.'
     required: true
   dotnet-version:
     description: 'Version of dotnet to install'
@@ -28,6 +28,13 @@ runs:
     - name: Restore internal packages from the internal feed only
       shell: sh
       run: install -D -m 600 "$GITHUB_ACTION_PATH/nuget.config" "$HOME/.nuget/NuGet/NuGet.Config"
+
+    - uses: extenda/actions/gcp-secret-manager@v0
+      with:
+        service-account-key: ${{ inputs.secret-auth }}
+        secrets: |
+          NEXUS-PASSWORD: nexus-password
+          NEXUS-USERNAME: nexus-username
 
     - name: Register nuget source
       shell: sh

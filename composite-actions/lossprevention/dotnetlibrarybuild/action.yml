@@ -25,8 +25,6 @@ runs:
       with:
         service-account-key: ${{ inputs.secret-auth }}
         secrets: |
-          NEXUS-PASSWORD: nexus-password
-          NEXUS-USERNAME: nexus-username
           NUGET-API-KEY: nuget-api-key
 
     - name: Determine version
